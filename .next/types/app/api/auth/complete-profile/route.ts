@@ -1,8 +1,8 @@
-// File: /home/deppi/ChronosSystem/app/api/dashboard/stats/route.ts
-import * as entry from '../../../../../../app/api/dashboard/stats/route.js'
+// File: /home/deppi/ChronosSystem/app/api/auth/complete-profile/route.ts
+import * as entry from '../../../../../../app/api/auth/complete-profile/route.js'
 import type { NextRequest } from 'next/server.js'
 
-type TEntry = typeof import('../../../../../../app/api/dashboard/stats/route.js')
+type TEntry = typeof import('../../../../../../app/api/auth/complete-profile/route.js')
 
 // Check that the entry is a valid entry
 checkFields<Diff<{

@@ -1,8 +1,8 @@
-// File: /home/deppi/ChronosSystem/app/admin/page.tsx
-import * as entry from '../../../../app/admin/page.js'
+// File: /home/deppi/ChronosSystem/app/auth/complete-profile/page.tsx
+import * as entry from '../../../../../app/auth/complete-profile/page.js'
 import type { ResolvingMetadata, ResolvingViewport } from 'next/dist/lib/metadata/types/metadata-interface.js'
 
-type TEntry = typeof import('../../../../app/admin/page.js')
+type TEntry = typeof import('../../../../../app/auth/complete-profile/page.js')
 
 // Check that the entry is a valid entry
 checkFields<Diff<{
