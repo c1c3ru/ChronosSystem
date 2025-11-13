@@ -1,0 +1,7 @@
+# Created by Vercel CLI
+DATABASE_URL="postgres://REDACTED_PRISMA_DB_CREDENTIAL@db.prisma.io:5432/postgres?sslmode=require"
+GOOGLE_CLIENT_ID="REDACTED_GOOGLE_CLIENT_ID.apps.googleusercontent.com"
+GOOGLE_CLIENT_SECRET="REDACTED_GOOGLE_CLIENT_SECRET"
+POSTGRES_URL="postgres://REDACTED_PRISMA_DB_CREDENTIAL@db.prisma.io:5432/postgres?sslmode=require"
+PRISMA_DATABASE_URL="prisma+postgres://accelerate.prisma-data.net/?api_key=REDACTED_PRISMA_ACCELERATE_API_KEY"
+VERCEL_OIDC_TOKEN="REDACTED_VERCEL_OIDC_TOKEN"
