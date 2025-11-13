@@ -1,8 +1,8 @@
-// File: /home/deppi/ChronosSystem/app/api/qr/validate/route.ts
-import * as entry from '../../../../../../app/api/qr/validate/route.js'
+// File: /home/deppi/ChronosSystem/app/api/attendance/qr-unified/route.ts
+import * as entry from '../../../../../../app/api/attendance/qr-unified/route.js'
 import type { NextRequest } from 'next/server.js'
 
-type TEntry = typeof import('../../../../../../app/api/qr/validate/route.js')
+type TEntry = typeof import('../../../../../../app/api/attendance/qr-unified/route.js')
 
 // Check that the entry is a valid entry
 checkFields<Diff<{
