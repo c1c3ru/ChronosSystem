@@ -4,9 +4,9 @@
 
 As credenciais do Google OAuth já foram configuradas no sistema:
 
-- **Client ID:** `REDACTED_GOOGLE_CLIENT_ID.apps.googleusercontent.com`
-- **Client Secret:** `REDACTED_GOOGLE_CLIENT_SECRET`
-- **Project ID:** `chronossystem`
+- **Client ID:** `SUA_ID`
+- **Client Secret:** `SEU_SECRET`
+- **Project ID:** `SEU_PROJETO`
 
 ## 🌐 URLs de Callback Necessárias
 
