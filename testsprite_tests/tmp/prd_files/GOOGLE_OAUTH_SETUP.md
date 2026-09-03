@@ -132,8 +132,8 @@ sudo ./deploy/scripts/deploy-nginx.sh
 ### **Backend (.env):**
 
 ```env
-GOOGLE_CLIENT_ID="REDACTED_GOOGLE_CLIENT_ID.apps.googleusercontent.com"
-GOOGLE_CLIENT_SECRET="REDACTED_GOOGLE_CLIENT_SECRET"
+GOOGLE_CLIENT_ID="SUA_ID.apps.googleusercontent.com"
+GOOGLE_CLIENT_SECRET="SEU_SECRET"
 PWA_URL="http://localhost:3001"  # ou http://pwa.chronos.local em produção
 ```
 
