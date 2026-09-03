@@ -55,16 +55,16 @@ NEXTAUTH_URL=https://chronos-system.vercel.app
 NEXTAUTH_SECRET=sua-chave-secreta-super-segura-minimo-32-caracteres
 
 # Google OAuth
-GOOGLE_CLIENT_ID=REDACTED_GOOGLE_CLIENT_ID.apps.googleusercontent.com
-GOOGLE_CLIENT_SECRET=REDACTED_GOOGLE_CLIENT_SECRET
+GOOGLE_CLIENT_ID=SEU_CLIENT_ID.apps.googleusercontent.com
+GOOGLE_CLIENT_SECRET=SEU_CLIENT_SECRET
 
 # Database
-DATABASE_URL=postgres://REDACTED_PRISMA_DB_CREDENTIAL@db.prisma.io:5432/postgres?sslmode=require
-POSTGRES_URL=postgres://REDACTED_PRISMA_DB_CREDENTIAL@db.prisma.io:5432/postgres?sslmode=require
-PRISMA_DATABASE_URL=prisma+postgres://accelerate.prisma-data.net/?api_key=REDACTED_PRISMA_ACCELERATE_API_KEY
+DATABASE_URL=postgres://usuario:senha@db.prisma.io:5432/postgres?sslmode=require
+POSTGRES_URL=postgres://usuario:senha@db.prisma.io:5432/postgres?sslmode=require
+PRISMA_DATABASE_URL=prisma+postgres://accelerate.prisma-data.net/?api_key=SEU_API_KEY
 
 # QR Security
-QR_SECRET=0HY4rhgEt1Bxc0LxIs7DxBJUvXdIfvAZHRZ0fSAF08k=
+QR_SECRET=gere-com-openssl-rand-base64-32
 
 # Environment
 NODE_ENV=production
