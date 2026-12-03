@@ -11,6 +11,10 @@
  * (derivados por `summarizeSchedule`) para telas e relatórios que ainda leem
  * só esses campos.
  *
+ * Um dia pode ter mais de um horário (ex.: 08:00–10:00 e 14:00–17:00): cada
+ * horário é um item da lista com o mesmo `day`. A soma dos horários de um dia
+ * não passa de 6h (`MAX_DAILY_MINUTES`, limite da Lei do Estágio 11.788/2008).
+ *
  * Dias: segunda = 0 … domingo = 6 (mesma convenção de `weekdayIndex` em
  * `lib/schedule-status.ts`).
  */
@@ -43,9 +47,19 @@ export const WEEKDAY_NAMES = [
   'Domingo',
 ] as const
 
+/** Soma máxima dos horários de um dia: 6h. */
+export const MAX_DAILY_MINUTES = 6 * 60
+
+/** Quantos horários separados cabem num dia. */
+export const MAX_INTERVALS_PER_DAY = 4
+
 export const SCHEDULE_MESSAGES = {
   noDays: 'Marque pelo menos um dia da semana em que você faz o estágio.',
   invalid: 'Horário semanal inválido. Recarregue a página e tente de novo.',
+  overlap: 'os horários do dia se sobrepõem. Ajuste para que um termine antes do outro começar.',
+  tooManyIntervals: `no máximo ${MAX_INTERVALS_PER_DAY} horários por dia.`,
+  dailyLimit: (total: string) =>
+    `os horários do dia somam ${total}, acima do limite de 6h por dia.`,
 } as const
 
 /** Chave de erro de um dia, usada no formulário e na API. */
@@ -65,8 +79,43 @@ export function parseWeeklySchedule(raw: unknown): WeeklySchedule | null {
   return sortSchedule(days)
 }
 
+/** Ordena por dia e, dentro do dia, por horário de início. */
 export function sortSchedule(schedule: WeeklySchedule): WeeklySchedule {
-  return [...schedule].sort((a, b) => a.day - b.day)
+  return [...schedule].sort((a, b) => a.day - b.day || a.start.localeCompare(b.start))
+}
+
+const toMinutes = (time: string) => {
+  const [h, m] = time.split(':').map(Number)
+  return h * 60 + m
+}
+
+/** Minutos entre início e fim (0 se o horário for inválido ou invertido). */
+export function intervalMinutes(interval: { start: string; end: string }): number {
+  if (!TIME_PATTERN.test(interval.start) || !TIME_PATTERN.test(interval.end)) return 0
+  return Math.max(0, toMinutes(interval.end) - toMinutes(interval.start))
+}
+
+/** 300 → "5h"; 330 → "5h30". */
+export function formatMinutes(total: number): string {
+  const h = Math.floor(total / 60)
+  const m = Math.round(total % 60)
+  return m === 0 ? `${h}h` : `${h}h${String(m).padStart(2, '0')}`
+}
+
+/** Dias trabalhados, sem repetição, de segunda a domingo. */
+export function scheduleDays(schedule: WeeklySchedule): number[] {
+  return Array.from(new Set(schedule.map((d) => d.day))).sort((a, b) => a - b)
+}
+
+/** Horários de um dia da lista, em ordem de início. */
+export function dayIntervals(
+  schedule: WeeklySchedule,
+  day: number
+): { start: string; end: string }[] {
+  return sortSchedule(schedule.filter((d) => d.day === day)).map(({ start, end }) => ({
+    start,
+    end,
+  }))
 }
 
 /** Mesmo horário nos primeiros N dias a partir de segunda (modelo antigo). */
@@ -86,59 +135,97 @@ export function resolveWeeklySchedule(src: ScheduleSource): WeeklySchedule {
   )
 }
 
-/** Horário de um dia da semana (0 = segunda), ou null se não trabalha nesse dia. */
+/** Horários de um dia da semana (0 = segunda); lista vazia se não trabalha nesse dia. */
+export function intervalsForDay(
+  src: ScheduleSource,
+  day: number
+): { start: string; end: string }[] {
+  return dayIntervals(resolveWeeklySchedule(src), day)
+}
+
+/**
+ * Período do dia (0 = segunda), do início do primeiro horário ao fim do
+ * último, ou null se não trabalha nesse dia. Com um só horário, é ele mesmo.
+ */
 export function scheduleForDay(
   src: ScheduleSource,
   day: number
 ): { start: string; end: string } | null {
-  const found = resolveWeeklySchedule(src).find((d) => d.day === day)
-  return found ? { start: found.start, end: found.end } : null
+  const intervals = intervalsForDay(src, day)
+  if (intervals.length === 0) return null
+  return { start: intervals[0].start, end: intervals[intervals.length - 1].end }
 }
 
-/** Todos os dias com o mesmo início e fim? */
+const sameIntervals = (a: { start: string; end: string }[], b: { start: string; end: string }[]) =>
+  a.length === b.length && a.every((iv, i) => iv.start === b[i].start && iv.end === b[i].end)
+
+/** Todos os dias com os mesmos horários? */
 export function isUniformSchedule(schedule: WeeklySchedule): boolean {
-  return schedule.every((d) => d.start === schedule[0]?.start && d.end === schedule[0]?.end)
+  const days = scheduleDays(schedule)
+  if (days.length === 0) return true
+  const first = dayIntervals(schedule, days[0])
+  return days.every((day) => sameIntervals(dayIntervals(schedule, day), first))
+}
+
+/** Os mesmos horários em cada um dos dias informados. */
+export function scheduleFromIntervals(
+  days: number[],
+  intervals: { start: string; end: string }[]
+): WeeklySchedule {
+  return sortSchedule(
+    days.flatMap((day) => intervals.map(({ start, end }) => ({ day, start, end })))
+  )
+}
+
+/** Primeiro problema dos horários de um dia, ou null. */
+function dayIntervalsError(intervals: { start: string; end: string }[]): string | null {
+  if (intervals.length > MAX_INTERVALS_PER_DAY) return SCHEDULE_MESSAGES.tooManyIntervals
+  for (const iv of intervals) {
+    if (!TIME_PATTERN.test(iv.start)) return PROFILE_MESSAGES.shiftStartRequired
+    if (!TIME_PATTERN.test(iv.end)) return PROFILE_MESSAGES.shiftEndRequired
+    if (iv.end <= iv.start) return PROFILE_MESSAGES.shiftEndBeforeStart
+  }
+  // Já ordenados por início: sobrepõe se um começa antes do anterior terminar.
+  for (let i = 1; i < intervals.length; i++) {
+    if (intervals[i].start < intervals[i - 1].end) return SCHEDULE_MESSAGES.overlap
+  }
+  const total = intervals.reduce((sum, iv) => sum + intervalMinutes(iv), 0)
+  if (total > MAX_DAILY_MINUTES) return SCHEDULE_MESSAGES.dailyLimit(formatMinutes(total))
+  return null
 }
 
 /**
- * Valida a lista: pelo menos um dia, dias sem repetição, HH:MM e fim depois
- * do início. Erros por dia usam `dayErrorKey(day)`.
+ * Valida a lista: pelo menos um dia; em cada dia, HH:MM, fim depois do
+ * início, horários sem sobreposição e soma de no máximo 6h. Erros por dia
+ * usam `dayErrorKey(day)`.
  */
 export function validateWeeklySchedule(schedule: unknown): Record<string, string> {
   const parsed = parseWeeklySchedule(schedule)
   if (!parsed) return { weeklySchedule: SCHEDULE_MESSAGES.invalid }
   if (parsed.length === 0) return { weeklySchedule: SCHEDULE_MESSAGES.noDays }
-  if (new Set(parsed.map((d) => d.day)).size !== parsed.length) {
-    return { weeklySchedule: SCHEDULE_MESSAGES.invalid }
-  }
   const errors: Record<string, string> = {}
-  for (const d of parsed) {
-    if (!TIME_PATTERN.test(d.start)) {
-      errors[dayErrorKey(d.day)] = `${WEEKDAY_NAMES[d.day]}: ${PROFILE_MESSAGES.shiftStartRequired}`
-    } else if (!TIME_PATTERN.test(d.end)) {
-      errors[dayErrorKey(d.day)] = `${WEEKDAY_NAMES[d.day]}: ${PROFILE_MESSAGES.shiftEndRequired}`
-    } else if (d.end <= d.start) {
-      errors[dayErrorKey(d.day)] =
-        `${WEEKDAY_NAMES[d.day]}: ${PROFILE_MESSAGES.shiftEndBeforeStart}`
-    }
+  for (const day of scheduleDays(parsed)) {
+    const error = dayIntervalsError(dayIntervals(parsed, day))
+    if (error) errors[dayErrorKey(day)] = `${WEEKDAY_NAMES[day]}: ${error}`
   }
   return errors
 }
 
 /**
- * Campos legados derivados do horário semanal: início/fim do primeiro dia
- * trabalhado e a quantidade de dias.
+ * Campos legados derivados do horário semanal: início do primeiro horário e
+ * fim do último horário do primeiro dia trabalhado, e a quantidade de dias.
  */
 export function summarizeSchedule(schedule: WeeklySchedule): {
   shiftStartTime: string
   shiftEndTime: string
   workingDaysPerWeek: number
 } {
-  const sorted = sortSchedule(schedule)
+  const days = scheduleDays(schedule)
+  const first = days.length > 0 ? dayIntervals(schedule, days[0]) : []
   return {
-    shiftStartTime: sorted[0]?.start ?? '08:00',
-    shiftEndTime: sorted[0]?.end ?? '12:00',
-    workingDaysPerWeek: sorted.length,
+    shiftStartTime: first[0]?.start ?? '08:00',
+    shiftEndTime: first[first.length - 1]?.end ?? '12:00',
+    workingDaysPerWeek: days.length,
   }
 }
 
@@ -156,12 +243,25 @@ export function describeDays(days: number[]): string {
     : `${names.slice(0, -1).join(', ')} e ${names[names.length - 1]}`
 }
 
-/** "Seg a Sex, 13:00–17:00" ou "Seg 08:00–12:00 · Qua 14:00–18:00". */
+/** "08:00–10:00 e 14:00–17:00". */
+export function describeIntervals(intervals: { start: string; end: string }[]): string {
+  const parts = intervals.map((iv) => `${iv.start}–${iv.end}`)
+  return parts.length <= 1
+    ? (parts[0] ?? '')
+    : `${parts.slice(0, -1).join(', ')} e ${parts[parts.length - 1]}`
+}
+
+/**
+ * "Seg a Sex, 13:00–17:00", "Seg a Sex, 08:00–10:00 e 14:00–17:00" ou
+ * "Seg 08:00–12:00 · Qua 14:00–18:00".
+ */
 export function describeSchedule(schedule: WeeklySchedule): string {
-  const sorted = sortSchedule(schedule)
-  if (sorted.length === 0) return 'Sem dias definidos'
-  if (isUniformSchedule(sorted)) {
-    return `${describeDays(sorted.map((d) => d.day))}, ${sorted[0].start}–${sorted[0].end}`
+  const days = scheduleDays(schedule)
+  if (days.length === 0) return 'Sem dias definidos'
+  if (isUniformSchedule(schedule)) {
+    return `${describeDays(days)}, ${describeIntervals(dayIntervals(schedule, days[0]))}`
   }
-  return sorted.map((d) => `${WEEKDAY_SHORT[d.day]} ${d.start}–${d.end}`).join(' · ')
+  return days
+    .map((day) => `${WEEKDAY_SHORT[day]} ${describeIntervals(dayIntervals(schedule, day))}`)
+    .join(' · ')
 }
