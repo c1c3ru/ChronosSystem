@@ -154,13 +154,17 @@ export default function KioskPage() {
 
       // Gerar imagem do QR code
       const qrUrl = await QRCode.toDataURL(data.fullQR, {
-        width: 320,
-        margin: 2,
+        // Preto sobre branco e imagem grande: o iPhone não tem leitor nativo de
+        // QR no navegador e depende do jsQR, que falhava com o verde-claro
+        // (pouco contraste depois que a câmera ajusta a exposição da tela).
+        // Nível L deixa o código menos denso (módulos maiores, foco mais fácil).
+        scale: 10, // módulos com tamanho inteiro (sem bordas irregulares)
+        margin: 4,
         color: {
-          dark: '#22c55e',
+          dark: '#000000',
           light: '#ffffff',
         },
-        errorCorrectionLevel: 'M',
+        errorCorrectionLevel: 'L',
       })
 
       setQrCodeUrl(qrUrl)
@@ -486,7 +490,7 @@ export default function KioskPage() {
                     <img
                       src={qrCodeUrl}
                       alt="QR Code para registro de ponto"
-                      className="w-80 h-80"
+                      className="w-[min(24rem,80vw)] h-[min(24rem,80vw)]"
                     />
                   </div>
 
