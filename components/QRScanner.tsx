@@ -57,15 +57,18 @@ export default function QRScanner({ onScan, isActive, onActivate }: QRScannerPro
     enabled: isActive,
   })
 
-  // Efeito para ligar/desligar câmera baseado na prop isActive
+  // Liga/desliga a câmera conforme a prop isActive. startCamera/stopCamera têm
+  // identidade estável, então trocar de câmera não reabre a câmera em dobro.
   useEffect(() => {
     if (isActive) {
-      startCamera()
+      void startCamera()
     } else {
       stopCamera()
       stopScanning()
     }
   }, [isActive, startCamera, stopCamera, stopScanning])
+
+  const showVideo = hasPermission && !error && !isLoading
 
   if (!isActive) {
     return <QRScannerIdle onActivate={onActivate} />
@@ -80,9 +83,9 @@ export default function QRScanner({ onScan, isActive, onActivate }: QRScannerPro
       )}
 
       {/* Camada de Vídeo */}
-      <div
-        className={`relative w-full h-full ${hasPermission && !error && !isLoading ? '' : 'hidden'}`}
-      >
+      {/* O vídeo nunca fica com display:none: no Safari do iOS, um vídeo oculto
+          assim pode não entregar quadros ao canvas. Escondemos só visualmente. */}
+      <div className="relative w-full h-full" style={showVideo ? undefined : { opacity: 0 }}>
         <video
           ref={videoRef}
           className="w-full h-full bg-neutral-900 object-cover min-h-[400px] block"
@@ -95,7 +98,7 @@ export default function QRScanner({ onScan, isActive, onActivate }: QRScannerPro
 
         <QRScannerControls onSwitch={switchCamera} onClose={stopCamera} facingMode={facingMode} />
 
-        {hasPermission && !error && !isLoading && <QRScannerStatus facingMode={facingMode} />}
+        {showVideo && <QRScannerStatus facingMode={facingMode} />}
       </div>
 
       <canvas ref={canvasRef} className="hidden" />
@@ -271,7 +274,10 @@ const QRScannerStatus = React.memo(function QRScannerStatus({
   facingMode: string
 }) {
   return (
-    <div className="absolute bottom-6 left-1/2 transform -translate-x-1/2 z-20">
+    <div className="absolute bottom-6 left-4 right-4 z-20 flex flex-col items-center gap-2">
+      <p className="text-center text-xs text-white/80 bg-black/60 rounded-lg px-3 py-1">
+        Segure o celular a uns 30 cm do QR. Se ficar embaçado, afaste um pouco.
+      </p>
       <div className="bg-black/70 backdrop-blur-md text-white px-5 py-2.5 rounded-full text-sm border border-primary-500/30 flex items-center gap-3 shadow-xl">
         <div className="w-2 h-2 bg-primary-500 rounded-full animate-pulse"></div>
         <span className="font-medium">Scanner Ativo</span>
