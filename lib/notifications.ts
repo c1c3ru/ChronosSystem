@@ -2,8 +2,8 @@ import { prisma } from './prisma'
 import { emailService } from './email'
 import { getNowInFortaleza, startOfDayInFortaleza } from './timezone'
 import { sendPushToUser } from './push'
-import { weekdayIndex } from './schedule-status'
-import { scheduleForDay } from './weekly-schedule'
+import { minutesOfDay, timeToMinutes, weekdayIndex } from './schedule-status'
+import { intervalsForDay } from './weekly-schedule'
 import {
   runBatchSequentially,
   type BatchTimeOptions,
@@ -22,7 +22,81 @@ interface UserWithAttendance {
   workingDaysPerWeek?: number
   weeklySchedule?: unknown
   attendanceRecords: Array<{ type: string; timestamp: Date }>
-  attendanceNotifications: Array<{ type: string }>
+  attendanceNotifications: Array<{ type: string; sentAt?: Date }>
+}
+
+/**
+ * Qual aviso mandar agora, se algum, para um estagiário com os horários de
+ * hoje (um ou mais, ex.: 08–10 e 14–17).
+ *
+ * - Fora do estágio (sem registro ou último registro é SAÍDA): o horário que
+ *   ainda espera entrada é o primeiro, a partir do nº de entradas já feitas
+ *   hoje, que não terminou; se todos terminaram, o último deles. Lembrete
+ *   até 15 min antes do início; "entrada esquecida" a partir de 1 min depois.
+ * - Dentro (último registro é ENTRADA): o horário em andamento é o primeiro
+ *   que termina depois dessa entrada (ou o último). Lembrete até 15 min antes
+ *   do fim; "saída esquecida" depois do fim.
+ *
+ * Deduplicação: cada tipo vai no máximo uma vez por horário do dia. Um aviso
+ * enviado hoje conta para o 1º horário; para o k-ésimo (k ≥ 1), só conta o
+ * enviado a partir do fim do horário anterior (ou 15 min antes do início
+ * deste, se for mais cedo). Com um só horário, é o comportamento antigo: um
+ * aviso de cada tipo por dia.
+ *
+ * @param nowMin hora atual em minutos do dia (relógio de Fortaleza)
+ */
+/**
+ * `sentAt` é gravado com `now()` do banco (UTC real), não na convenção
+ * fake-UTC dos registros de ponto: tira as 3h de Fortaleza antes de ler a hora.
+ */
+function sentAtMinutes(sentAt: Date | string): number {
+  return minutesOfDay(new Date(new Date(sentAt).getTime() - 3 * 60 * 60 * 1000))
+}
+
+export function pickAttendanceAlert(
+  intervals: { start: string; end: string }[],
+  records: Array<{ type: string; timestamp: Date | string }>,
+  sentToday: Array<{ type: string; sentAt?: Date | string }>,
+  nowMin: number
+): { type: NotificationType; interval: { start: string; end: string } } | null {
+  intervals = intervals.filter((iv) => iv.start && iv.end)
+  if (intervals.length === 0) return null
+  const sorted = [...records].sort(
+    (a, b) => new Date(a.timestamp).getTime() - new Date(b.timestamp).getTime()
+  )
+  const last = sorted[sorted.length - 1]
+  const lastIdx = intervals.length - 1
+
+  const alreadySent = (type: NotificationType, idx: number) => {
+    const since =
+      idx === 0
+        ? 0
+        : Math.min(timeToMinutes(intervals[idx - 1].end), timeToMinutes(intervals[idx].start) - 15)
+    return sentToday.some(
+      (n) => n.type === type && (n.sentAt === undefined || sentAtMinutes(n.sentAt) >= since)
+    )
+  }
+  const pick = (type: NotificationType, idx: number) =>
+    alreadySent(type, idx) ? null : { type, interval: intervals[idx] }
+
+  if (last?.type !== 'ENTRY') {
+    const entries = sorted.filter((r) => r.type === 'ENTRY').length
+    if (entries > lastIdx) return null // já entrou em todos os horários do dia
+    let idx = intervals.findIndex((iv, i) => i >= entries && nowMin < timeToMinutes(iv.end))
+    if (idx === -1) idx = lastIdx
+    const minsFromStart = nowMin - timeToMinutes(intervals[idx].start)
+    if (minsFromStart >= -15 && minsFromStart < 0) return pick('ENTRY_REMINDER', idx)
+    if (minsFromStart >= 1) return pick('MISSED_ENTRY', idx)
+    return null
+  }
+
+  const entryMin = minutesOfDay(last.timestamp)
+  let idx = intervals.findIndex((iv) => timeToMinutes(iv.end) > entryMin)
+  if (idx === -1) idx = lastIdx
+  const minsToEnd = timeToMinutes(intervals[idx].end) - nowMin
+  if (minsToEnd <= 15 && minsToEnd > 0) return pick('EXIT_REMINDER', idx)
+  if (minsToEnd <= 0) return pick('MISSED_EXIT', idx)
+  return null
 }
 
 interface NotificationTask {
@@ -82,7 +156,7 @@ export async function checkAndNotifyAttendance(
       },
       attendanceNotifications: {
         where: { sentAt: { gte: todayStart } },
-        select: { type: true },
+        select: { type: true, sentAt: true },
       },
     },
   })
@@ -90,10 +164,11 @@ export async function checkAndNotifyAttendance(
   const tasks: NotificationTask[] = []
 
   const todayIdx = weekdayIndex(now)
+  const nowMin = now.getUTCHours() * 60 + now.getUTCMinutes() // fake-UTC
 
   for (const row of interns as UserWithAttendance[]) {
-    // Horário de hoje (pode variar por dia da semana); sem estágio hoje, sem aviso.
-    const today = scheduleForDay(
+    // Horários de hoje (podem variar por dia e ser mais de um); sem estágio hoje, sem aviso.
+    const intervals = intervalsForDay(
       {
         shiftStartTime: row.shiftStartTime,
         shiftEndTime: row.shiftEndTime,
@@ -102,64 +177,17 @@ export async function checkAndNotifyAttendance(
       },
       todayIdx
     )
-    if (!today) continue
-    const intern: UserWithAttendance = {
-      ...row,
-      shiftStartTime: today.start,
-      shiftEndTime: today.end,
-    }
-    const { shiftStartTime, shiftEndTime, attendanceRecords, attendanceNotifications } = intern
-
-    if (!shiftStartTime || !shiftEndTime) continue
-
-    const alreadySentTypes = new Set(attendanceNotifications.map((n) => n.type))
-
-    // ── Verificação de ENTRADA ────────────────────────────────────────────────
-    const hasEntryToday = attendanceRecords.some((r) => r.type === 'ENTRY')
-
-    if (!hasEntryToday) {
-      const [startH, startM] = shiftStartTime.split(':').map(Number)
-      const shiftStart = new Date(now)
-      shiftStart.setHours(startH, startM, 0, 0)
-
-      const minsFromStart = (now.getTime() - shiftStart.getTime()) / (1000 * 60)
-
-      // 15 min ANTES do turno → lembrete preventivo
-      if (minsFromStart >= -15 && minsFromStart < 0 && !alreadySentTypes.has('ENTRY_REMINDER')) {
-        tasks.push({ intern, type: 'ENTRY_REMINDER' })
-      }
-
-      // 1 min DEPOIS do turno → alerta de entrada esquecida
-      if (minsFromStart >= 1 && !alreadySentTypes.has('MISSED_ENTRY')) {
-        tasks.push({ intern, type: 'MISSED_ENTRY' })
-      }
-
-      // Se não tem entrada, não verificar saída
-      continue
-    }
-
-    // ── Verificação de SAÍDA ──────────────────────────────────────────────────
-    // Pega o último registro do dia — se for EXIT, o funcionário já saiu
-    const lastRecord = attendanceRecords[0]
-    if (lastRecord.type === 'EXIT') continue
-
-    const [endH, endM] = shiftEndTime.split(':').map(Number)
-    const shiftEnd = new Date(now)
-    shiftEnd.setHours(endH, endM, 0, 0)
-
-    const diffMinutes = (shiftEnd.getTime() - now.getTime()) / (1000 * 60)
-
-    let notificationType: NotificationType | null = null
-
-    if (diffMinutes <= 15 && diffMinutes > 0) {
-      notificationType = 'EXIT_REMINDER'
-    } else if (diffMinutes <= 0) {
-      notificationType = 'MISSED_EXIT'
-    }
-
-    if (notificationType && !alreadySentTypes.has(notificationType)) {
-      tasks.push({ intern, type: notificationType })
-    }
+    const alert = pickAttendanceAlert(
+      intervals,
+      row.attendanceRecords,
+      row.attendanceNotifications,
+      nowMin
+    )
+    if (!alert) continue
+    tasks.push({
+      intern: { ...row, shiftStartTime: alert.interval.start, shiftEndTime: alert.interval.end },
+      type: alert.type,
+    })
   }
 
   return runBatchSequentially(

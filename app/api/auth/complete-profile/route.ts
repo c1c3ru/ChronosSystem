@@ -9,6 +9,7 @@ import { authLogger } from '@/lib/logger'
 import { z } from 'zod'
 import { Prisma } from '@prisma/client'
 import {
+  MAX_INTERVALS_PER_DAY,
   sortSchedule,
   summarizeSchedule,
   validateWeeklySchedule,
@@ -64,7 +65,7 @@ const completeProfileSchema = z.object({
   shiftEndTime: z.string().optional().nullable(),
   weeklySchedule: z
     .array(z.object({ day: z.number().int().min(0).max(6), start: z.string(), end: z.string() }))
-    .max(7)
+    .max(7 * MAX_INTERVALS_PER_DAY)
     .optional()
     .nullable(),
   workingDaysPerWeek: z.number().int().positive().optional(),

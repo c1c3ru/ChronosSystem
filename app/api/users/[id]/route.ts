@@ -15,6 +15,7 @@ import {
   validateShiftTimes,
 } from '@/lib/profile-validation'
 import {
+  MAX_INTERVALS_PER_DAY,
   describeSchedule,
   resolveWeeklySchedule,
   sortSchedule,
@@ -59,7 +60,7 @@ const updateUserSchema = z.object({
   // volta ao horário único antigo.
   weeklySchedule: z
     .array(z.object({ day: z.number().int().min(0).max(6), start: z.string(), end: z.string() }))
-    .max(7)
+    .max(7 * MAX_INTERVALS_PER_DAY)
     .nullable()
     .optional(),
 })
