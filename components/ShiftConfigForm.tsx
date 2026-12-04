@@ -1,7 +1,7 @@
 'use client'
 
 import React, { useState } from 'react'
-import { Clock, AlertCircle, CalendarDays } from 'lucide-react'
+import { Clock, AlertCircle, CalendarDays, Plus, X } from 'lucide-react'
 import {
   calculateExpectedDailyHours,
   getShiftDescription,
@@ -9,15 +9,24 @@ import {
 } from '@/lib/shift-validation'
 import { getContractTypeConfig } from '@/lib/contract-types'
 import {
+  MAX_DAILY_MINUTES,
+  MAX_INTERVALS_PER_DAY,
   WEEKDAY_NAMES,
   WEEKDAY_SHORT,
   dayErrorKey,
+  dayIntervals,
   describeSchedule,
+  formatMinutes,
+  intervalMinutes,
   isUniformSchedule,
+  scheduleDays,
+  scheduleFromIntervals,
   sortSchedule,
   type WeeklySchedule,
 } from '@/lib/weekly-schedule'
-import { timeToMinutes } from '@/lib/schedule-status'
+import { minutesToTime, timeToMinutes } from '@/lib/schedule-status'
+
+type Interval = { start: string; end: string }
 
 type Shift = 'MORNING' | 'AFTERNOON' | 'NIGHT' | 'HYBRID'
 
@@ -60,6 +69,119 @@ function scheduledWeeklyHours(schedule: WeeklySchedule): number {
 
 const formatHours = (h: number) => (Number.isInteger(h) ? `${h}h` : `${h.toFixed(1)}h`)
 
+/** Próximo horário sugerido: 1h depois do fim do último, com 1h de duração. */
+function suggestNextInterval(intervals: Interval[]): Interval {
+  const lastEnd = intervals.length > 0 ? timeToMinutes(intervals[intervals.length - 1].end) : 8 * 60
+  const start = Math.min(lastEnd + 60, 22 * 60)
+  return { start: minutesToTime(start), end: minutesToTime(Math.min(start + 60, 23 * 60 + 59)) }
+}
+
+const ordinal = (i: number) => `${i + 1}º horário`
+
+/**
+ * Lista de horários de um dia (ou de todos os dias, no modo "mesmo horário"),
+ * com botões para adicionar e remover. O primeiro horário mantém os ids e
+ * rótulos de sempre; os seguintes ganham o sufixo "-<índice>".
+ */
+function IntervalsEditor({
+  intervals,
+  onChange,
+  idStart,
+  idEnd,
+  labelStart,
+  labelEnd,
+  hasError,
+  compact = false,
+}: {
+  intervals: Interval[]
+  onChange: (next: Interval[]) => void
+  idStart: string
+  idEnd: string
+  labelStart: string
+  labelEnd: string
+  hasError: boolean
+  compact?: boolean
+}) {
+  const total = intervals.reduce((sum, iv) => sum + intervalMinutes(iv), 0)
+  const set = (i: number, field: keyof Interval, value: string) =>
+    onChange(intervals.map((iv, j) => (j === i ? { ...iv, [field]: value } : iv)))
+  const labelClass = compact
+    ? 'block text-xs text-neutral-300 mb-1'
+    : 'block text-sm font-medium text-white mb-2'
+
+  return (
+    <div className="space-y-3">
+      {intervals.map((iv, i) => {
+        const suffix = i === 0 ? '' : `-${i}`
+        const extra = i === 0 ? '' : ` (${ordinal(i)})`
+        return (
+          <div key={i} className="flex items-end gap-2">
+            <div className="grid flex-1 grid-cols-2 gap-3">
+              <div>
+                <label htmlFor={`${idStart}${suffix}`} className={labelClass}>
+                  {labelStart}
+                  {extra}
+                </label>
+                <input
+                  id={`${idStart}${suffix}`}
+                  type="time"
+                  value={iv.start}
+                  onChange={(e) => set(i, 'start', e.target.value)}
+                  aria-invalid={hasError}
+                  className={inputClass(hasError, compact)}
+                />
+              </div>
+              <div>
+                <label htmlFor={`${idEnd}${suffix}`} className={labelClass}>
+                  {labelEnd}
+                  {extra}
+                </label>
+                <input
+                  id={`${idEnd}${suffix}`}
+                  type="time"
+                  value={iv.end}
+                  onChange={(e) => set(i, 'end', e.target.value)}
+                  aria-invalid={hasError}
+                  className={inputClass(hasError, compact)}
+                />
+              </div>
+            </div>
+            {intervals.length > 1 && (
+              <button
+                type="button"
+                onClick={() => onChange(intervals.filter((_, j) => j !== i))}
+                aria-label={`Remover ${ordinal(i)}`}
+                className="h-10 w-10 flex-shrink-0 flex items-center justify-center rounded-lg border border-neutral-600 text-neutral-300 hover:text-white focus:outline-none focus:ring-2 focus:ring-primary"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            )}
+          </div>
+        )
+      })}
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        {intervals.length < MAX_INTERVALS_PER_DAY ? (
+          <button
+            type="button"
+            onClick={() => onChange([...intervals, suggestNextInterval(intervals)])}
+            className="inline-flex items-center gap-1 rounded-lg border border-dashed border-neutral-600 px-3 py-2 text-xs font-medium text-primary hover:border-primary focus:outline-none focus:ring-2 focus:ring-primary"
+          >
+            <Plus className="h-4 w-4" />
+            Adicionar outro horário neste dia
+          </button>
+        ) : (
+          <span />
+        )}
+        <span
+          className={`text-xs ${total > MAX_DAILY_MINUTES ? 'text-error' : 'text-neutral-400'}`}
+        >
+          Total do dia: {formatMinutes(total)} (máx. {formatMinutes(MAX_DAILY_MINUTES)})
+        </span>
+      </div>
+    </div>
+  )
+}
+
 export function ShiftConfigForm({
   shift,
   weeklySchedule,
@@ -74,45 +196,46 @@ export function ShiftConfigForm({
 
   const contractConfig = contractType ? getContractTypeConfig(contractType) : null
   const weeklyHours = contractConfig?.weeklyHours || 20
-  const daysCount = schedule.length
+  const days = scheduleDays(schedule)
+  const daysCount = days.length
   const expectedDailyHours = calculateExpectedDailyHours(weeklyHours, Math.max(daysCount, 1))
   const plannedHours = scheduledWeeklyHours(schedule)
 
-  const first = schedule[0]
   const defaults = getShiftStartTime(shift)
-  const sharedStart = first?.start ?? defaults.start
-  const sharedEnd = first?.end ?? defaults.end
+  // Horários do primeiro dia: valem para todos no modo "mesmo horário" e são
+  // copiados para um dia recém-marcado.
+  const sharedIntervals: Interval[] =
+    daysCount > 0 ? dayIntervals(schedule, days[0]) : [{ start: defaults.start, end: defaults.end }]
 
   const emit = (next: WeeklySchedule) => onChange('weeklySchedule', sortSchedule(next))
 
   const handleShiftChange = (newShift: string) => {
     onChange('shift', newShift)
     const times = getShiftStartTime(newShift as Shift)
-    emit(schedule.map((d) => ({ ...d, start: times.start, end: times.end })))
+    emit(scheduleFromIntervals(days, [{ start: times.start, end: times.end }]))
   }
 
   const toggleDay = (day: number) => {
-    if (schedule.some((d) => d.day === day)) {
+    if (days.includes(day)) {
       emit(schedule.filter((d) => d.day !== day))
     } else {
-      emit([...schedule, { day, start: sharedStart, end: sharedEnd }])
+      emit([...schedule, ...scheduleFromIntervals([day], sharedIntervals)])
     }
   }
 
-  const setShared = (field: 'start' | 'end', value: string) =>
-    emit(schedule.map((d) => ({ ...d, [field]: value })))
+  const setShared = (intervals: Interval[]) => emit(scheduleFromIntervals(days, intervals))
 
-  const setDay = (day: number, field: 'start' | 'end', value: string) =>
-    emit(schedule.map((d) => (d.day === day ? { ...d, [field]: value } : d)))
+  const setDay = (day: number, intervals: Interval[]) =>
+    emit([...schedule.filter((d) => d.day !== day), ...scheduleFromIntervals([day], intervals)])
 
   const togglePerDay = (checked: boolean) => {
     setPerDay(checked)
-    // Voltando para "mesmo horário": todos os dias assumem o horário do primeiro.
-    if (!checked && first) emit(schedule.map((d) => ({ ...d, start: first.start, end: first.end })))
+    // Voltando para "mesmo horário": todos os dias assumem os horários do primeiro.
+    if (!checked && daysCount > 0) setShared(sharedIntervals)
   }
 
   // No modo "mesmo horário", qualquer erro de dia aparece sob os campos únicos.
-  const firstDayError = schedule.map((d) => errors[dayErrorKey(d.day)]).find(Boolean)
+  const firstDayError = days.map((day) => errors[dayErrorKey(day)]).find(Boolean)
   const sharedStartError = errors.shiftStartTime
   const sharedEndError = errors.shiftEndTime || firstDayError
 
@@ -150,7 +273,7 @@ export function ShiftConfigForm({
         </legend>
         <div id="shift-days" className="grid grid-cols-7 gap-2" tabIndex={-1}>
           {WEEKDAY_SHORT.map((label, day) => {
-            const active = schedule.some((d) => d.day === day)
+            const active = days.includes(day)
             return (
               <button
                 key={label}
@@ -189,89 +312,48 @@ export function ShiftConfigForm({
           <label htmlFor="shift-per-day" className="text-sm text-white">
             Horário diferente em cada dia
             <span className="block text-xs text-neutral-400">
-              Use quando as aulas mudam o horário de um dia para outro.
+              Use quando as aulas mudam o horário de um dia para outro. Em qualquer dia você pode
+              ter mais de um horário (ex.: 08:00–10:00 e 14:00–17:00), somando até 6h.
             </span>
           </label>
         </div>
       )}
 
       {daysCount > 0 && !perDay && (
-        <div className="grid gap-4 sm:grid-cols-2">
-          <div>
-            <label htmlFor="shift-start-time" className="block text-sm font-medium text-white mb-2">
-              Horário de Início
-            </label>
-            <input
-              id="shift-start-time"
-              type="time"
-              value={sharedStart}
-              onChange={(e) => setShared('start', e.target.value)}
-              aria-invalid={!!sharedStartError}
-              className={inputClass(!!sharedStartError)}
-            />
-            <ErrorText message={sharedStartError} />
-          </div>
-          <div>
-            <label htmlFor="shift-end-time" className="block text-sm font-medium text-white mb-2">
-              Horário de Fim
-            </label>
-            <input
-              id="shift-end-time"
-              type="time"
-              value={sharedEnd}
-              onChange={(e) => setShared('end', e.target.value)}
-              aria-invalid={!!sharedEndError}
-              className={inputClass(!!sharedEndError)}
-            />
-            <ErrorText message={sharedEndError} />
-          </div>
+        <div>
+          <IntervalsEditor
+            intervals={sharedIntervals}
+            onChange={setShared}
+            idStart="shift-start-time"
+            idEnd="shift-end-time"
+            labelStart="Horário de Início"
+            labelEnd="Horário de Fim"
+            hasError={!!(sharedStartError || sharedEndError)}
+          />
+          <ErrorText message={sharedStartError || sharedEndError} />
         </div>
       )}
 
       {daysCount > 0 && perDay && (
         <div className="space-y-3">
-          {schedule.map((d) => {
-            const error = errors[dayErrorKey(d.day)]
+          {days.map((day) => {
+            const error = errors[dayErrorKey(day)]
             return (
               <div
-                key={d.day}
+                key={day}
                 className={`rounded-lg border p-3 ${error ? 'border-error' : 'border-neutral-700'}`}
               >
-                <p className="text-sm font-semibold text-white mb-2">{WEEKDAY_NAMES[d.day]}</p>
-                <div className="grid grid-cols-2 gap-3">
-                  <div>
-                    <label
-                      htmlFor={`shift-start-${d.day}`}
-                      className="block text-xs text-neutral-300 mb-1"
-                    >
-                      Início
-                    </label>
-                    <input
-                      id={`shift-start-${d.day}`}
-                      type="time"
-                      value={d.start}
-                      onChange={(e) => setDay(d.day, 'start', e.target.value)}
-                      aria-invalid={!!error}
-                      className={inputClass(!!error, true)}
-                    />
-                  </div>
-                  <div>
-                    <label
-                      htmlFor={`shift-end-${d.day}`}
-                      className="block text-xs text-neutral-300 mb-1"
-                    >
-                      Fim
-                    </label>
-                    <input
-                      id={`shift-end-${d.day}`}
-                      type="time"
-                      value={d.end}
-                      onChange={(e) => setDay(d.day, 'end', e.target.value)}
-                      aria-invalid={!!error}
-                      className={inputClass(!!error, true)}
-                    />
-                  </div>
-                </div>
+                <p className="text-sm font-semibold text-white mb-2">{WEEKDAY_NAMES[day]}</p>
+                <IntervalsEditor
+                  intervals={dayIntervals(schedule, day)}
+                  onChange={(next) => setDay(day, next)}
+                  idStart={`shift-start-${day}`}
+                  idEnd={`shift-end-${day}`}
+                  labelStart="Início"
+                  labelEnd="Fim"
+                  hasError={!!error}
+                  compact
+                />
                 <ErrorText message={error} />
               </div>
             )

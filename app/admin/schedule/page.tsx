@@ -26,7 +26,7 @@ import {
   formatShiftRange,
   minutesToPercent,
   minutesToTime,
-  plannedShiftMinutes,
+  plannedIntervalsMinutes,
   weekdayIndex,
   TIMELINE_END_MIN,
   TIMELINE_START_MIN,
@@ -36,9 +36,11 @@ import {
 } from '@/lib/schedule-status'
 import {
   describeDays,
+  dayIntervals,
+  describeIntervals,
+  intervalsForDay,
   isUniformSchedule,
   resolveWeeklySchedule,
-  scheduleForDay,
 } from '@/lib/weekly-schedule'
 import {
   formatContractDate,
@@ -163,7 +165,9 @@ function scheduleRangeLabel(emp: ScheduleEmployee) {
   const schedule = resolveWeeklySchedule(emp)
   if (schedule.length > 0 && !isUniformSchedule(schedule)) return 'horário varia por dia'
   const first = schedule[0]
-  return first ? `${first.start}–${first.end}` : `${emp.shiftStartTime}–${emp.shiftEndTime}`
+  return first
+    ? describeIntervals(dayIntervals(schedule, first.day))
+    : `${emp.shiftStartTime}–${emp.shiftEndTime}`
 }
 
 export default function SchedulePage() {
@@ -617,21 +621,24 @@ export default function SchedulePage() {
                             {view === 'WEEK' ? (
                               <div className="flex-1 flex">
                                 {visibleDays.map((day, dayIdx) => {
-                                  const works = scheduleForDay(emp, dayIdx)
+                                  const works = intervalsForDay(emp, dayIdx)
                                   return (
                                     <div
                                       key={day}
-                                      className={`flex-1 flex items-center justify-center px-1 py-2 border-l border-neutral-800/50 ${
+                                      className={`flex-1 flex flex-col items-center justify-center gap-1 px-1 py-2 border-l border-neutral-800/50 ${
                                         dayIdx === todayIndex ? 'bg-primary/5' : ''
                                       }`}
                                     >
-                                      {works ? (
-                                        <span
-                                          className={`px-2 py-1 rounded-md border text-xs font-mono font-semibold whitespace-nowrap ${style.pill}`}
-                                          title={`${DAYS[dayIdx]}: ${works.start}–${works.end} (${style.label})`}
-                                        >
-                                          {formatShiftRange(works.start, works.end)}
-                                        </span>
+                                      {works.length > 0 ? (
+                                        works.map((iv) => (
+                                          <span
+                                            key={iv.start}
+                                            className={`px-2 py-1 rounded-md border text-xs font-mono font-semibold whitespace-nowrap ${style.pill}`}
+                                            title={`${DAYS[dayIdx]}: ${describeIntervals(works)} (${style.label})`}
+                                          >
+                                            {formatShiftRange(iv.start, iv.end)}
+                                          </span>
+                                        ))
                                       ) : (
                                         <span
                                           className="text-neutral-600 text-xs"
@@ -672,9 +679,9 @@ export default function SchedulePage() {
 
         {view === 'WEEK' && (
           <p className="mt-3 text-xs text-neutral-500">
-            Horário de entrada e saída como cadastrado pelo aluno. O cadastro informa quantos dias
-            por semana, não quais: os dias são preenchidos a partir de segunda (ex.: 3 dias =
-            Seg–Qua).
+            Horário de entrada e saída como cadastrado pelo aluno; um dia pode ter mais de um
+            horário. Cadastros antigos informam quantos dias por semana, não quais: os dias são
+            preenchidos a partir de segunda (ex.: 3 dias = Seg–Qua).
           </p>
         )}
       </div>
@@ -797,18 +804,10 @@ function TodayTrack({
   nowPercent: number
   nowInRange: boolean
 }) {
-  // Horário de hoje (pode variar por dia); em dia sem expediente, mostra o primeiro.
-  const today = scheduleForDay(emp, todayIndex)
-  const times = today ?? { start: emp.shiftStartTime, end: emp.shiftEndTime }
-  const planned = plannedShiftMinutes({
-    ...emp,
-    shiftStartTime: times.start,
-    shiftEndTime: times.end,
-    weeklySchedule: undefined,
-  })!
-  const left = minutesToPercent(planned.startMin)
-  const width = Math.max(0, minutesToPercent(planned.endMin) - left)
-  const range = formatShiftRange(times.start, times.end)
+  // Horários de hoje (podem variar por dia e ser mais de um); em dia sem
+  // expediente, nada é desenhado.
+  const todayIntervals = plannedIntervalsMinutes(emp, todayIndex)
+  const today = todayIntervals.length > 0 ? todayIntervals : null
   const showPlanned = summary?.isWorkday ?? today !== null
 
   return (
@@ -822,18 +821,25 @@ function TodayTrack({
         />
       ))}
 
-      {/* Turno cadastrado */}
-      {showPlanned && width > 0 && (
-        <div
-          className={`absolute top-2 h-6 rounded-md border border-dashed flex items-center justify-center overflow-hidden ${style.bar}`}
-          style={{ left: `${left}%`, width: `${width}%` }}
-          title={`Horário cadastrado hoje: ${times.start}–${times.end} (${style.label})`}
-        >
-          <span className="text-[11px] font-mono font-semibold text-neutral-100 px-1 truncate">
-            {range}
-          </span>
-        </div>
-      )}
+      {/* Turno cadastrado (um trecho por horário do dia) */}
+      {showPlanned &&
+        todayIntervals.map((iv) => {
+          const left = minutesToPercent(iv.startMin)
+          const width = Math.max(0, minutesToPercent(iv.endMin) - left)
+          if (width <= 0) return null
+          return (
+            <div
+              key={iv.start}
+              className={`absolute top-2 h-6 rounded-md border border-dashed flex items-center justify-center overflow-hidden ${style.bar}`}
+              style={{ left: `${left}%`, width: `${width}%` }}
+              title={`Horário cadastrado hoje: ${describeIntervals(todayIntervals)} (${style.label})`}
+            >
+              <span className="text-[11px] font-mono font-semibold text-neutral-100 px-1 truncate">
+                {formatShiftRange(iv.start, iv.end)}
+              </span>
+            </div>
+          )
+        })}
       {!showPlanned && (
         <span className="absolute top-3 left-1 text-[11px] text-neutral-500">
           Sem expediente hoje
