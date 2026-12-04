@@ -49,7 +49,7 @@ describe('lib/notifications - checkAndNotifyAttendance', () => {
   beforeEach(() => {
     jest.clearAllMocks()
     // 08:05 — 5 min depois do início do turno, sem entrada registrada -> MISSED_ENTRY
-    mockedNow.mockReturnValue(new Date('2026-09-03T08:05:00'))
+    mockedNow.mockReturnValue(new Date('2026-09-03T08:05:00Z'))
     mockedNotificationCreate.mockResolvedValue({})
   })
 

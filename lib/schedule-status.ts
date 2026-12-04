@@ -8,7 +8,7 @@
  * "agora" deve vir de `getNowInFortaleza()`.
  */
 
-import { scheduleForDay } from '@/lib/weekly-schedule'
+import { intervalsForDay, scheduleForDay } from '@/lib/weekly-schedule'
 
 /** Tolerância de atraso, a mesma de `lib/admin-report-metrics.ts`. */
 export const LATE_GRACE_MIN = 15
@@ -154,7 +154,9 @@ export function computeTodaySummary(
   nowFortaleza: Date
 ): TodaySummary {
   const nowMin = nowFortaleza.getUTCHours() * 60 + nowFortaleza.getUTCMinutes()
-  const today = dayTimes(shift, weekdayIndex(nowFortaleza))
+  const todayIdx = weekdayIndex(nowFortaleza)
+  const today = dayTimes(shift, todayIdx)
+  const todayIntervals = intervalsForDay(shift, todayIdx)
   const isWorkday = today !== null
   const sorted = [...records].sort(
     (a, b) => new Date(a.timestamp).getTime() - new Date(b.timestamp).getTime()
@@ -169,10 +171,19 @@ export function computeTodaySummary(
   const startMin = timeToMinutes(today?.start ?? shift.shiftStartTime)
   const isLate = isWorkday && firstEntryMin !== null && firstEntryMin > startMin + LATE_GRACE_MIN
 
+  // Dia com mais de um horário (ex.: 08–10 e 14–17): depois de sair do
+  // primeiro, o estagiário ainda deve voltar para o próximo.
+  const nextAfterExit =
+    lastExitMin === null
+      ? undefined
+      : todayIntervals.find((iv) => timeToMinutes(iv.start) > lastExitMin)
+
   const last = sorted[sorted.length - 1]
   let status: TodayStatus
   if (last?.type === 'ENTRY') status = 'PRESENT'
-  else if (last?.type === 'EXIT') status = 'LEFT'
+  else if (last?.type === 'EXIT' && nextAfterExit) {
+    status = nowMin > timeToMinutes(nextAfterExit.start) + LATE_GRACE_MIN ? 'MISSING' : 'UPCOMING'
+  } else if (last?.type === 'EXIT') status = 'LEFT'
   else if (!isWorkday) status = 'OFF'
   else if (nowMin > startMin + LATE_GRACE_MIN) status = 'MISSING'
   else status = 'UPCOMING'
@@ -191,4 +202,19 @@ export function plannedShiftMinutes(
   const times = dayTimes(shift, dayIdx)
   if (!times) return null
   return { startMin: timeToMinutes(times.start), endMin: shiftEndMinutes(times) }
+}
+
+/**
+ * Horários planejados de um dia (0 = segunda) para a linha do tempo: um
+ * trecho por horário (ex.: 08–10 e 14–17). Lista vazia se não trabalha.
+ */
+export function plannedIntervalsMinutes(
+  shift: ShiftInfo,
+  dayIdx: number
+): { startMin: number; endMin: number; start: string; end: string }[] {
+  return intervalsForDay(shift, dayIdx).map((iv) => ({
+    ...iv,
+    startMin: timeToMinutes(iv.start),
+    endMin: shiftEndMinutes(iv),
+  }))
 }
