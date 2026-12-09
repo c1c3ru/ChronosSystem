@@ -15,6 +15,8 @@ import {
 import { getNowInFortaleza, startOfDayInFortaleza, endOfDayInFortaleza } from '@/lib/timezone'
 import { updateHourBalance } from '@/lib/hour-calculator'
 import { z } from 'zod'
+import { logAttendanceError } from '@/lib/attendance-error-log'
+import type { AttendanceErrorCode } from '@/lib/attendance-errors'
 
 const qrUnifiedSchema = z.object({
   qrData: z.string().min(1, 'QR code é obrigatório'),
@@ -50,6 +52,29 @@ const qrUnifiedSchema = z.object({
 export const dynamic = 'force-dynamic'
 
 export async function POST(request: NextRequest) {
+  // Contexto para o painel "Erros de Ponto": toda resposta de erro passa por
+  // `fail`, que grava a ocorrência (sem nunca quebrar a resposta ao aluno).
+  const userAgent = request.headers.get('user-agent')
+  let userId: string | null = null
+  let machineIdForLog: string | null = null
+  const fail = async (
+    code: AttendanceErrorCode,
+    status: number,
+    body: { error: string } & Record<string, unknown>,
+    options: { details?: string; headers?: Record<string, string> } = {}
+  ) => {
+    await logAttendanceError({
+      code,
+      message: body.error,
+      userId,
+      httpStatus: status,
+      machineId: machineIdForLog,
+      userAgent,
+      details: options.details,
+    })
+    return NextResponse.json({ ...body, code }, { status, headers: options.headers })
+  }
+
   try {
     const session = await getServerSession(authOptions)
 
@@ -57,14 +82,9 @@ export async function POST(request: NextRequest) {
       apiLogger.warn('Unauthorized QR scan attempt', {
         ip: request.headers.get('x-forwarded-for') || 'unknown',
       })
-      return NextResponse.json(
-        {
-          error: 'Não autenticado',
-          code: 'UNAUTHORIZED',
-        },
-        { status: 401 }
-      )
+      return fail('UNAUTHORIZED', 401, { error: 'Não autenticado' })
     }
+    userId = session.user.id
 
     // Rate limit por IP + usuário (evita bloquear toda rede atrás do mesmo NAT)
     const rateLimitResult = await rateLimiters.qrScanUser(request, session.user.id)
@@ -78,16 +98,15 @@ export async function POST(request: NextRequest) {
         retryAfter,
       })
 
-      return new Response(
-        JSON.stringify({
+      return fail(
+        'RATE_LIMIT_EXCEEDED',
+        429,
+        {
           error: `Muitas tentativas. Tente novamente em ${Math.max(1, retryAfter)} segundos.`,
           retryAfter,
-          code: 'RATE_LIMIT_EXCEEDED',
-        }),
+        },
         {
-          status: 429,
           headers: {
-            'Content-Type': 'application/json',
             'X-RateLimit-Limit': rateLimitResult.limit.toString(),
             'X-RateLimit-Remaining': rateLimitResult.remaining.toString(),
             'X-RateLimit-Reset': rateLimitResult.reset.toString(),
@@ -100,13 +119,7 @@ export async function POST(request: NextRequest) {
     const rawBody = await request.json().catch(() => null)
     const parsedBody = qrUnifiedSchema.safeParse(rawBody)
     if (!parsedBody.success) {
-      return NextResponse.json(
-        {
-          error: 'QR code é obrigatório',
-          code: 'MISSING_QR_DATA',
-        },
-        { status: 400 }
-      )
+      return fail('MISSING_QR_DATA', 400, { error: 'QR code é obrigatório' })
     }
     const { qrData, location, justification } = parsedBody.data
 
@@ -127,14 +140,15 @@ export async function POST(request: NextRequest) {
         error: secureValidation.error,
       })
 
-      return NextResponse.json(
+      return fail(
+        'INSECURE_QR_FORMAT',
+        403,
         {
           error:
             'Este sistema exige QR codes criptografados e seguros. O formato detectado não é aceito.',
-          code: 'INSECURE_QR_FORMAT',
           details: secureValidation.error,
         },
-        { status: 403 }
+        { details: secureValidation.error }
       )
     }
 
@@ -145,6 +159,7 @@ export async function POST(request: NextRequest) {
 
     isSecureQR = true
     const machineId = secureValidation.payload.machineId
+    machineIdForLog = machineId
     const parts = qrData.split('.')
     const signatureNonce = parts[1]
 
@@ -165,23 +180,15 @@ export async function POST(request: NextRequest) {
       })
 
       if (inactiveMachine && !inactiveMachine.isActive) {
-        return NextResponse.json(
-          {
-            error: `Máquina '${inactiveMachine.name}' está inativa. Contate o administrador.`,
-            code: 'MACHINE_INACTIVE',
-          },
-          { status: 400 }
-        )
+        return fail('MACHINE_INACTIVE', 400, {
+          error: `Máquina '${inactiveMachine.name}' está inativa. Contate o administrador.`,
+        })
       }
 
       // Máquina não existe
-      return NextResponse.json(
-        {
-          error: 'Máquina não encontrada. Verifique se o QR code está correto.',
-          code: 'MACHINE_NOT_FOUND',
-        },
-        { status: 404 }
-      )
+      return fail('MACHINE_NOT_FOUND', 404, {
+        error: 'Máquina não encontrada. Verifique se o QR code está correto.',
+      })
     }
 
     // VERIFICAÇÃO ATÔMICA: Criar QrEvent para garantir que essa assinatura (nonce) não seja usada de novo
@@ -204,13 +211,9 @@ export async function POST(request: NextRequest) {
         nonce: signatureNonce,
       })
 
-      return NextResponse.json(
-        {
-          error: 'Este QR code já foi utilizado. Aguarde a tela gerar um novo código.',
-          code: 'QR_REPLAY_DETECTED',
-        },
-        { status: 400 }
-      )
+      return fail('QR_REPLAY_DETECTED', 400, {
+        error: 'Este QR code já foi utilizado. Aguarde a tela gerar um novo código.',
+      })
     }
 
     apiLogger.debug('Machine found', { machineName: machine.name, location: machine.location })
@@ -313,13 +316,11 @@ export async function POST(request: NextRequest) {
         },
       })
 
-      return NextResponse.json(
-        {
-          error: `Registro bloqueado: ${mensagemErro}`,
-          warnings: validation.warnings,
-          code: 'VALIDATION_FAILED',
-        },
-        { status: 400 }
+      return fail(
+        'VALIDATION_FAILED',
+        400,
+        { error: `Registro bloqueado: ${mensagemErro}`, warnings: validation.warnings },
+        { details: `Tentativa de ${recordType === 'ENTRY' ? 'entrada' : 'saída'}` }
       )
     }
 
@@ -355,20 +356,16 @@ export async function POST(request: NextRequest) {
         },
       })
 
-      return NextResponse.json(
-        {
-          error: mensagemDuplicada,
-          code: 'DUPLICATE_RECORD',
-          lastRecord: {
-            type: recentRecord.type,
-            time: recentRecord.timestamp.toLocaleTimeString('pt-BR', {
-              hour: '2-digit',
-              minute: '2-digit',
-            }),
-          },
+      return fail('DUPLICATE_RECORD', 400, {
+        error: mensagemDuplicada,
+        lastRecord: {
+          type: recentRecord.type,
+          time: recentRecord.timestamp.toLocaleTimeString('pt-BR', {
+            hour: '2-digit',
+            minute: '2-digit',
+          }),
         },
-        { status: 400 }
-      )
+      })
     }
 
     // Criar hash para integridade usando o último registro do próprio usuário
@@ -473,27 +470,27 @@ export async function POST(request: NextRequest) {
     apiLogger.error('QR scan processing error', {
       error: errorMessage,
       stack: errorStack,
-      userId: (await getServerSession(authOptions))?.user?.id,
+      userId: userId ?? undefined,
     })
 
     // Verificar se é erro de QR_SECRET
     if (errorMessage.includes('QR_SECRET')) {
-      return NextResponse.json(
-        {
-          error: 'Erro de configuração do servidor: QR_SECRET não está configurado',
-          code: 'SERVER_CONFIG_ERROR',
-        },
-        { status: 500 }
+      return fail(
+        'SERVER_CONFIG_ERROR',
+        500,
+        { error: 'Erro de configuração do servidor: QR_SECRET não está configurado' },
+        { details: errorMessage }
       )
     }
 
-    return NextResponse.json(
+    return fail(
+      'INTERNAL_ERROR',
+      500,
       {
         error: 'Erro interno do servidor',
-        code: 'INTERNAL_ERROR',
         details: process.env.NODE_ENV === 'development' ? errorMessage : undefined,
       },
-      { status: 500 }
+      { details: errorMessage }
     )
   }
 }

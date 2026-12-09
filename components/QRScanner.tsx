@@ -1,6 +1,6 @@
 'use client'
 
-import React, { useEffect } from 'react'
+import React, { useEffect, useRef } from 'react'
 import { Button } from '@/components/ui/Button'
 import {
   Camera,
@@ -15,6 +15,10 @@ import {
 import { useCamera } from '@/lib/hooks/useCamera'
 import { useQRScanner } from '@/lib/hooks/useQRScanner'
 import { type QRValidationResult } from '@/lib/qr-validation'
+import { reportAttendanceError } from '@/lib/report-attendance-error'
+
+/** Câmera aberta por este tempo sem ler nenhum QR conta como "QR não lido". */
+export const QR_NOT_READ_AFTER_MS = 30 * 1000
 
 interface QRScannerProps {
   onScan: (data: string) => void
@@ -49,8 +53,10 @@ export default function QRScanner({ onScan, isActive, onActivate }: QRScannerPro
     },
   })
 
+  const scannedRef = useRef(false)
   const { canvasRef, validation, lastError, startScanning, stopScanning } = useQRScanner({
     onScan: (data) => {
+      scannedRef.current = true
       onScan(data)
       stopCamera()
     },
@@ -69,6 +75,23 @@ export default function QRScanner({ onScan, isActive, onActivate }: QRScannerPro
   }, [isActive, startCamera, stopCamera, stopScanning])
 
   const showVideo = hasPermission && !error && !isLoading
+
+  // Câmera aberta e nada lido depois de 30 s: avisa o painel do admin (uma vez
+  // por abertura). Ajuda a achar quiosque com tela ruim ou celular que não foca.
+  useEffect(() => {
+    if (!isActive || !showVideo) return
+    scannedRef.current = false
+    const timer = setTimeout(() => {
+      if (!scannedRef.current) {
+        reportAttendanceError(
+          'QR_NOT_READ',
+          'Câmera aberta por 30 segundos sem ler o QR code',
+          `câmera=${facingMode}`
+        )
+      }
+    }, QR_NOT_READ_AFTER_MS)
+    return () => clearTimeout(timer)
+  }, [isActive, showVideo, facingMode])
 
   if (!isActive) {
     return <QRScannerIdle onActivate={onActivate} />
