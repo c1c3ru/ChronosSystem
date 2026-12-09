@@ -1,9 +1,9 @@
-
 datasource db {
   provider  = "postgresql"
   url       = env("DATABASE_URL")
   directUrl = env("DIRECT_URL")
 }
+
 generator client {
   provider = "prisma-client-js"
 }
@@ -74,6 +74,7 @@ model User {
   updatedAt               DateTime                 @updatedAt
   accounts                Account[]
   attendanceRecords       AttendanceRecord[]
+  attendanceErrors        AttendanceError[]
   auditLogs               AuditLog[]
   formDrafts              FormDraft[]
   hourBalances            HourBalance[]
@@ -177,6 +178,27 @@ model AttendanceRecord {
   @@index([hash])
 }
 
+/// Falha ao registrar ponto (servidor ou navegador), para o painel do admin.
+/// `createdAt` é o instante UTC real (não segue a convenção fake-UTC dos registros).
+model AttendanceError {
+  id         String   @id @default(cuid())
+  createdAt  DateTime @default(now())
+  userId     String?
+  code       String
+  category   String
+  source     String
+  message    String
+  httpStatus Int?
+  machineId  String?
+  userAgent  String?
+  details    String?
+  user       User?    @relation(fields: [userId], references: [id], onDelete: SetNull)
+
+  @@index([createdAt(sort: Desc)])
+  @@index([category, createdAt(sort: Desc)])
+  @@index([userId, code, createdAt(sort: Desc)])
+}
+
 model QrEvent {
   id        String    @id @default(cuid())
   machineId String
@@ -278,7 +300,6 @@ model FormDraft {
   @@index([userId, formType])
   @@index([status])
 }
-
 
 model Holiday {
   id          String   @id @default(cuid())

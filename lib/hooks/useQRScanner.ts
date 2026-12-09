@@ -1,6 +1,7 @@
 'use client'
 
 import { useState, useRef, useCallback, useEffect } from 'react'
+import { reportAttendanceError } from '@/lib/report-attendance-error'
 import { qrLogger } from '@/lib/logger'
 import { validateQRFormat, validateQRSecurity, type QRValidationResult } from '@/lib/qr-validation'
 
@@ -189,6 +190,11 @@ export function useQRScanner({ onScan, enabled }: UseQRScannerProps) {
               type: formatVal.type,
               error: formatVal.error,
             })
+            reportAttendanceError(
+              'QR_WRONG_CODE',
+              formatVal.error || 'QR code não é do Chronos',
+              `tipo=${formatVal.type}`
+            )
             // Não chamamos onScan e NÃO paramos o scanner
             // O estado de validation já fará a UI mostrar o erro
             return
