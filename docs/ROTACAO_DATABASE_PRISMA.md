@@ -9,26 +9,56 @@ antiga. Roda sozinho, duas vezes por ano (1º de janeiro e 1º de julho, 06:00
 UTC) — aproximação de "a cada 6 meses" no cron do GitHub Actions, que não tem
 uma unidade de "mês" nativa.
 
-## Achado real (dez/2026): a credencial atual não é rastreada pela API
+## Status: validado em produção (22/dez/2026)
+
+Ciclo completo rodou de ponta a ponta sem intervenção manual, incluindo o
+apagamento automático da credencial antiga ao final (run
+`51155155544`). `/api/health` confirmou banco conectado, com os mesmos dados
+de antes (14 usuários, 3 máquinas) — nenhuma perda de dados em nenhum momento.
+
+Dois problemas reais, pré-existentes e sem relação com a rotação em si, foram
+encontrados e corrigidos durante essa validação:
+
+1. **Drift de migrations entre o banco de produção e o `main` atual.** O
+   banco tinha 3 migrations aplicadas (`add_holidays_and_monthly_balances`,
+   `add_machine_coordinates`, `add_notifications`) que não existem mais na
+   pasta `prisma/migrations` do repositório — sobra de um histórico de commits
+   reescrito/squashado em algum momento antes de dez/2026. Seus efeitos já
+   estavam absorvidos na migration `init` atual, então a correção foi só de
+   bookkeeping: apagar as 3 entradas órfãs de `_prisma_migrations`, resolver
+   um registro de falha que tinha ficado de uma tentativa de deploy anterior
+   (`npx prisma migrate resolve --applied 20260825173351_init`) e aplicar as 4
+   migrations pendentes de verdade com `npx prisma migrate deploy`. Nenhuma
+   tabela ou dado foi apagado nesse processo.
+2. **`/api/health` nunca tinha sido liberado como rota pública** em
+   `lib/auth-policy.ts` — o middleware (`proxy.ts`) redirecionava qualquer
+   chamada sem sessão pra `/auth/signin` (307), inclusive a checagem de saúde
+   do próprio workflow. Corrigido adicionando `/api/health` em
+   `PUBLIC_PREFIXES` (commit `67e0377`).
+
+Com esses dois problemas fora do caminho, o workflow passou a funcionar
+exatamente como projetado.
+
+## Pendência manual: credencial original (pré-rotação)
+
+A credencial que estava em `DATABASE_URL`/`DIRECT_URL` **antes** de qualquer
+execução deste workflow nunca foi criada pela Management API do Prisma (ver
+"Achado real" abaixo) — ela não foi, e não pode ser, apagada automaticamente.
+Se ainda não foi feito: abra o Prisma Console, vá em Connection strings do
+banco do chronos-system e revogue manualmente a credencial mais antiga (a que
+não tem nome `github-actions-...`). A aplicação já não depende mais dela desde
+a primeira execução bem-sucedida.
+
+## Achado real (dez/2026): a credencial original não era rastreada pela API
 
 Antes de configurar este workflow, `GET /v1/connections?databaseId=...` para o
 banco do chronos-system voltou `"data": []` — zero conexões conhecidas pela
-Management API, mesmo com o banco em uso normal (`/api/health` respondendo
-200). Ou seja: **a credencial que está hoje em `DATABASE_URL`/`DIRECT_URL` não
-foi criada por esta API** e essa API não consegue apagá-la.
-
-Isso só afeta a primeira execução:
-
-1. **1ª execução** (manual, com `skip_delete=true` primeiro, depois sem):
-   cria uma credencial nova (essa sim rastreada), troca o Vercel pra usar
-   ela. Não há nada pra apagar via API ainda — o workflow só avisa
-   (`::warning::`) e segue.
-2. **Depois da 1ª execução bem-sucedida — passo manual único:** vá ao Prisma
-   Console e revogue a credencial antiga (a que estava em uso antes, nunca
-   rastreada pela API). A aplicação já não depende mais dela.
-3. **A partir da 2ª execução** (6 meses depois): vai existir exatamente 1
-   credencial rastreada (a criada no passo 1), e o apagamento automático
-   passa a funcionar sozinho, para sempre, sem nenhum passo manual.
+Management API, mesmo com o banco em uso normal. Ou seja: a credencial que
+estava em `DATABASE_URL`/`DIRECT_URL` antes da primeira execução não foi
+criada por esta API e essa API não conseguia apagá-la. Isso só afetou a
+primeira execução — a partir da segunda (confirmado em produção), existe
+sempre exatamente 1 credencial rastreada, e o apagamento automático funciona
+sozinho, para sempre.
 
 ## Por que a credencial antiga só é apagada no final (quando já rastreada)
 
@@ -53,16 +83,13 @@ uma referência OpenAPI utilizável: a spec interativa em
 cada endpoint em `prisma.io/docs/rest-api/endpoints/...` traziam só uma frase
 de descrição, sem o formato de request/response. Confirmamos por chamada real
 que `GET /v1/connections` e `GET /v1/databases` embrulham a lista em
-`{"data": [...], "pagination": {...}}`. Já a resposta de
-`POST /v1/databases/{id}/connections` (criar uma credencial) **ainda não foi
-confirmada por uma chamada real** — o workflow tenta ler
+`{"data": [...], "pagination": {...}}`. A resposta de
+`POST /v1/databases/{id}/connections` (criar uma credencial) foi validada por
+4 execuções reais bem-sucedidas em 22/dez/2026 — o parse defensivo que tenta
 `endpoints.pooled.connectionString` / `endpoints.direct.connectionString` /
-`id` tanto na raiz quanto dentro de `.data`, e falha alto (`exit 1`) se nenhum
-dos dois formatos bater, em vez de gravar uma string vazia no Vercel.
-
-**Por isso: rode o workflow manualmente pelo menos uma vez antes de confiar na
-primeira execução agendada.** Vá em Actions → este workflow → "Run workflow" →
-marque `skip_delete` como `true` na primeira vez.
+`id` tanto na raiz quanto dentro de `.data` continua no workflow por segurança
+(falha alto com `exit 1` em vez de gravar uma string vazia no Vercel), mas na
+prática o formato bateu em todas as execuções testadas.
 
 ## Setup único (secrets do GitHub)
 
@@ -73,7 +100,7 @@ adicione (ou via `gh secret set <NOME> --repo c1c3ru/ChronosSystem`):
 | ----------------------- | ------------------------------------------------------------------------------------------------------------------ | --- |
 | `PRISMA_SERVICE_TOKEN`  | Prisma Console (`console.prisma.io`) → workspace → Settings → Service Tokens → New Service Token.                   | ✅ configurado |
 | `PRISMA_DATABASE_ID`    | `GET https://api.prisma.io/v1/databases` com o Service Token acima — pegue o `id` do banco do chronos-system.       | ✅ configurado (`db_cmhm1pq02082gyrfkx6krt7xx`) |
-| `VERCEL_TOKEN`          | `vercel.com/account/tokens` → Create Token. Precisa de acesso de escrita ao projeto `chronos-system` (env vars e deployments). | pendente |
+| `VERCEL_TOKEN`          | `vercel.com/account/tokens` → Create Token. Precisa de acesso de escrita ao projeto `chronos-system` (env vars e deployments). | ✅ configurado |
 
 `VERCEL_PROJECT_ID`, `VERCEL_TEAM_ID` e os IDs das variáveis `DATABASE_URL`/
 `DIRECT_URL` já estão fixos no workflow (não são segredos — são só
