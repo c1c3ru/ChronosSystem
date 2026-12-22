@@ -9,7 +9,28 @@ antiga. Roda sozinho, duas vezes por ano (1º de janeiro e 1º de julho, 06:00
 UTC) — aproximação de "a cada 6 meses" no cron do GitHub Actions, que não tem
 uma unidade de "mês" nativa.
 
-## Por que a credencial antiga só é apagada no final
+## Achado real (dez/2026): a credencial atual não é rastreada pela API
+
+Antes de configurar este workflow, `GET /v1/connections?databaseId=...` para o
+banco do chronos-system voltou `"data": []` — zero conexões conhecidas pela
+Management API, mesmo com o banco em uso normal (`/api/health` respondendo
+200). Ou seja: **a credencial que está hoje em `DATABASE_URL`/`DIRECT_URL` não
+foi criada por esta API** e essa API não consegue apagá-la.
+
+Isso só afeta a primeira execução:
+
+1. **1ª execução** (manual, com `skip_delete=true` primeiro, depois sem):
+   cria uma credencial nova (essa sim rastreada), troca o Vercel pra usar
+   ela. Não há nada pra apagar via API ainda — o workflow só avisa
+   (`::warning::`) e segue.
+2. **Depois da 1ª execução bem-sucedida — passo manual único:** vá ao Prisma
+   Console e revogue a credencial antiga (a que estava em uso antes, nunca
+   rastreada pela API). A aplicação já não depende mais dela.
+3. **A partir da 2ª execução** (6 meses depois): vai existir exatamente 1
+   credencial rastreada (a criada no passo 1), e o apagamento automático
+   passa a funcionar sozinho, para sempre, sem nenhum passo manual.
+
+## Por que a credencial antiga só é apagada no final (quando já rastreada)
 
 A API de rotação do Prisma (`POST /v1/connections/{id}/rotate`) existe, mas a
 documentação do Prisma avisa que a revogação da senha antiga nesse endpoint é
@@ -22,39 +43,37 @@ credencial nova.
 
 Se o deploy ou o `/api/health` falharem, a credencial antiga **não é apagada**
 — a aplicação continua no ar com ela. O workflow falha e abre uma Issue no
-repositório (sem label fixa, para não depender de uma label existir) com o
-link dos logs.
+repositório com o link dos logs.
 
-## Ressalva importante sobre a API do Prisma
+## Ressalva sobre o esquema da API do Prisma
 
 Ao escrever este workflow (dez/2026), a Management API do Prisma não tinha
 uma referência OpenAPI utilizável: a spec interativa em
 `https://api.prisma.io/v1/swagger-editor` carregava vazia, e as páginas de
 cada endpoint em `prisma.io/docs/rest-api/endpoints/...` traziam só uma frase
-de descrição, sem o formato de request/response. Os campos usados aqui —
-`name` no corpo do `POST .../connections`, e `endpoints.pooled.connectionString`
-/ `endpoints.direct.connectionString` na resposta — vêm do guia "Connecting to
-your database" do Prisma, não de uma referência formal.
+de descrição, sem o formato de request/response. Confirmamos por chamada real
+que `GET /v1/connections` e `GET /v1/databases` embrulham a lista em
+`{"data": [...], "pagination": {...}}`. Já a resposta de
+`POST /v1/databases/{id}/connections` (criar uma credencial) **ainda não foi
+confirmada por uma chamada real** — o workflow tenta ler
+`endpoints.pooled.connectionString` / `endpoints.direct.connectionString` /
+`id` tanto na raiz quanto dentro de `.data`, e falha alto (`exit 1`) se nenhum
+dos dois formatos bater, em vez de gravar uma string vazia no Vercel.
 
 **Por isso: rode o workflow manualmente pelo menos uma vez antes de confiar na
 primeira execução agendada.** Vá em Actions → este workflow → "Run workflow" →
-marque `skip_delete` como `true` na primeira vez, para confirmar que a criação
-da credencial, a atualização do Vercel e o `/api/health` funcionam, sem correr
-o risco de apagar a credencial em produção caso algum campo da resposta do
-Prisma tenha um nome diferente do esperado (o passo de criação falha alto —
-`exit 1` — se `pooled`, `direct` ou `id` vierem vazios, então um esquema errado
-não grava uma string vazia no Vercel).
+marque `skip_delete` como `true` na primeira vez.
 
 ## Setup único (secrets do GitHub)
 
 Em `https://github.com/c1c3ru/ChronosSystem/settings/secrets/actions`,
-adicione:
+adicione (ou via `gh secret set <NOME> --repo c1c3ru/ChronosSystem`):
 
-| Secret                 | Onde conseguir                                                                                                    |
-| ----------------------- | ------------------------------------------------------------------------------------------------------------------ |
-| `PRISMA_SERVICE_TOKEN`  | Prisma Console (`console.prisma.io`) → workspace → Settings → Service Tokens → New Service Token.                   |
-| `PRISMA_DATABASE_ID`    | `GET https://api.prisma.io/v1/databases` com o Service Token acima (`Authorization: Bearer ...`) — pegue o `id` do banco do chronos-system. |
-| `VERCEL_TOKEN`          | `vercel.com/account/tokens` → Create Token. Precisa de acesso de escrita ao projeto `chronos-system` (env vars e deployments). |
+| Secret                 | Onde conseguir                                                                                                    | Status |
+| ----------------------- | ------------------------------------------------------------------------------------------------------------------ | --- |
+| `PRISMA_SERVICE_TOKEN`  | Prisma Console (`console.prisma.io`) → workspace → Settings → Service Tokens → New Service Token.                   | ✅ configurado |
+| `PRISMA_DATABASE_ID`    | `GET https://api.prisma.io/v1/databases` com o Service Token acima — pegue o `id` do banco do chronos-system.       | ✅ configurado (`db_cmhm1pq02082gyrfkx6krt7xx`) |
+| `VERCEL_TOKEN`          | `vercel.com/account/tokens` → Create Token. Precisa de acesso de escrita ao projeto `chronos-system` (env vars e deployments). | pendente |
 
 `VERCEL_PROJECT_ID`, `VERCEL_TEAM_ID` e os IDs das variáveis `DATABASE_URL`/
 `DIRECT_URL` já estão fixos no workflow (não são segredos — são só
