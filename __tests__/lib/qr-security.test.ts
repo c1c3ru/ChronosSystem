@@ -5,8 +5,12 @@ import {
   generateNonce,
   verifyRecordHash,
   verifyHashChain,
+  validateClientSecureQR,
+  getPreviousSecrets,
+  QR_PREVIOUS_GRACE_MS,
   type HashChainRecord,
 } from '@/lib/qr-security'
+import crypto from 'crypto'
 
 describe('qr-security', () => {
   // Mock da variável de ambiente
@@ -423,6 +427,126 @@ describe('qr-security', () => {
 
       const result = validateSecureQR(tamperedQR)
       expect(result.isValid).toBe(false)
+    })
+  })
+
+  describe('Troca do QR_SECRET (QR_SECRET_PREVIOUS)', () => {
+    const OLD_SECRET = 'old-secret-key-minimum-32-characters-long-for-rotation'
+    const NEW_SECRET = 'new-secret-key-minimum-32-characters-long-for-rotation'
+    const currentSecret = process.env.QR_SECRET
+    const previousEnv = process.env.QR_SECRET_PREVIOUS
+
+    const setRetired = (retiredAt: Date) => {
+      process.env.QR_SECRET_PREVIOUS = JSON.stringify([
+        { secret: OLD_SECRET, retiredAt: retiredAt.toISOString() },
+      ])
+    }
+
+    const signRecord = (secret: string, timestamp: number) =>
+      crypto
+        .createHmac('sha256', secret)
+        .update(`user-1:machine-1:ENTRY:${timestamp}:`)
+        .digest('hex')
+
+    const clientQR = (secret: string, machineId = 'machine-1') => {
+      const expiresIn = 60
+      const window = Math.floor(Date.now() / (expiresIn * 1000))
+      const payloadBase64 = Buffer.from(
+        JSON.stringify({ machineId, window, expiresIn, nonce: 'abc' })
+      ).toString('base64url')
+      const machineSecret = Buffer.from(
+        crypto.createHmac('sha256', secret).update(machineId).digest('hex'),
+        'hex'
+      )
+      const signature = crypto
+        .createHmac('sha256', machineSecret)
+        .update(payloadBase64)
+        .digest('base64url')
+      return `${payloadBase64}.${signature}`
+    }
+
+    beforeEach(() => {
+      process.env.QR_SECRET = NEW_SECRET
+    })
+
+    afterEach(() => {
+      process.env.QR_SECRET = currentSecret
+      if (previousEnv === undefined) delete process.env.QR_SECRET_PREVIOUS
+      else process.env.QR_SECRET_PREVIOUS = previousEnv
+    })
+
+    it('valida registro antigo assinado com a chave aposentada', () => {
+      const timestamp = Date.now() - 24 * 60 * 60 * 1000
+      setRetired(new Date())
+      const hash = signRecord(OLD_SECRET, timestamp)
+
+      expect(
+        verifyRecordHash({ userId: 'user-1', machineId: 'machine-1', type: 'ENTRY', timestamp, hash })
+      ).toBe(true)
+    })
+
+    it('rejeita registro com a chave antiga criado depois da troca', () => {
+      const retiredAt = new Date(Date.now() - 60 * 60 * 1000)
+      setRetired(retiredAt)
+      const timestamp = Date.now()
+      const hash = signRecord(OLD_SECRET, timestamp)
+
+      expect(
+        verifyRecordHash({ userId: 'user-1', machineId: 'machine-1', type: 'ENTRY', timestamp, hash })
+      ).toBe(false)
+    })
+
+    it('sem QR_SECRET_PREVIOUS, registro com chave antiga é rejeitado', () => {
+      delete process.env.QR_SECRET_PREVIOUS
+      const timestamp = Date.now() - 1000
+      const hash = signRecord(OLD_SECRET, timestamp)
+
+      expect(
+        verifyRecordHash({ userId: 'user-1', machineId: 'machine-1', type: 'ENTRY', timestamp, hash })
+      ).toBe(false)
+    })
+
+    it('novos registros usam a chave nova', () => {
+      setRetired(new Date())
+      const timestamp = Date.now()
+      expect(generateRecordHash('user-1', 'machine-1', 'ENTRY', timestamp)).toBe(
+        signRecord(NEW_SECRET, timestamp)
+      )
+    })
+
+    it('aceita QR do quiosque com a chave antiga logo após a troca', () => {
+      setRetired(new Date())
+      expect(validateClientSecureQR(clientQR(OLD_SECRET)).isValid).toBe(true)
+      expect(validateClientSecureQR(clientQR(NEW_SECRET)).isValid).toBe(true)
+    })
+
+    it('rejeita QR com a chave antiga depois do período de tolerância', () => {
+      setRetired(new Date(Date.now() - QR_PREVIOUS_GRACE_MS - 1000))
+      expect(validateClientSecureQR(clientQR(OLD_SECRET)).isValid).toBe(false)
+      expect(validateClientSecureQR(clientQR(NEW_SECRET)).isValid).toBe(true)
+    })
+
+    it('aceita QR do admin assinado com a chave antiga dentro da tolerância', () => {
+      process.env.QR_SECRET = OLD_SECRET
+      const qr = generateSecureQR('machine-1', 300)
+      process.env.QR_SECRET = NEW_SECRET
+      setRetired(new Date())
+
+      expect(validateSecureQR(qr.fullQR).isValid).toBe(true)
+    })
+
+    it('ignora QR_SECRET_PREVIOUS inválido sem quebrar a validação', () => {
+      process.env.QR_SECRET_PREVIOUS = 'isto não é json'
+      expect(getPreviousSecrets()).toEqual([])
+      expect(validateClientSecureQR(clientQR(NEW_SECRET)).isValid).toBe(true)
+    })
+
+    it('ignora entradas com chave curta ou data inválida', () => {
+      process.env.QR_SECRET_PREVIOUS = JSON.stringify([
+        { secret: 'curta', retiredAt: new Date().toISOString() },
+        { secret: OLD_SECRET, retiredAt: 'ontem' },
+      ])
+      expect(getPreviousSecrets()).toEqual([])
     })
   })
 })

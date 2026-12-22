@@ -27,6 +27,8 @@ const envSchema = z.object({
   // SEGURANÇA - QR Codes
   // ========================================
   QR_SECRET: z.string().min(32, 'QR_SECRET deve ter no mínimo 32 caracteres para segurança'),
+  // Chaves antigas do QR_SECRET após uma troca (lista JSON). Ver docs/ROTACAO_QR_SECRET.md
+  QR_SECRET_PREVIOUS: z.string().optional(),
 
   // ========================================
   // REDIS (Opcional)
