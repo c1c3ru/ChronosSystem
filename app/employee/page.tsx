@@ -41,6 +41,9 @@ import { Button } from '@/components/ui/Button'
 import { Loading } from '@/components/ui/Loading'
 import { handleCompleteLogout } from '@/lib/logout'
 import QRScanner from '@/components/QRScanner'
+import { flushPendingAttendanceErrors, reportAttendanceError } from '@/lib/report-attendance-error'
+import { cameraErrorCode } from '@/lib/attendance-errors'
+import { detectInAppBrowser } from '@/lib/camera-errors'
 import InternshipTimeline from '@/components/InternshipTimeline'
 import { HolidayNotification } from '@/components/HolidayNotification'
 import { NotificationCenter } from '@/components/NotificationCenter'
@@ -121,6 +124,11 @@ export default function EmployeePage() {
       if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
         setCameraPermission('denied')
         setCameraError('Câmera não suportada neste dispositivo')
+        reportAttendanceError(
+          'CAMERA_NOT_SUPPORTED',
+          'Câmera não suportada neste dispositivo',
+          'navigator.mediaDevices.getUserMedia indisponível'
+        )
         return
       }
 
@@ -185,6 +193,11 @@ export default function EmployeePage() {
       } catch (error) {
         const directError = error as Error
         console.log('⚠️ [CAMERA] Erro no acesso direto:', directError.name, directError.message)
+        reportAttendanceError(
+          cameraErrorCode(directError, detectInAppBrowser(navigator.userAgent)),
+          directError.message || 'Erro ao acessar a câmera',
+          `${directError.name || 'Erro'} na verificação de permissão`
+        )
 
         // Tratar erros específicos
         if (directError.name === 'NotAllowedError') {
@@ -343,6 +356,7 @@ export default function EmployeePage() {
   useEffect(() => {
     if (session) {
       loadEmployeeData()
+      void flushPendingAttendanceErrors()
     }
   }, [session, loadEmployeeData])
 
@@ -376,6 +390,8 @@ export default function EmployeePage() {
     // Atualizar os estados visuais (assíncronos)
     setLastQrCode({ data: qrData, timestamp: now })
 
+    // Só é falha de rede se o fetch nem chegou a ter resposta.
+    let reachedServer = false
     try {
       setProcessingQr(true)
       setCameraError('')
@@ -394,8 +410,20 @@ export default function EmployeePage() {
         }),
       })
 
-      const result = await response.json()
+      reachedServer = true
+      const result = await response.json().catch(() => null)
       console.log('📡 [QR] Resposta da API:', result)
+
+      if (!result) {
+        // HTML de erro da hospedagem, timeout do proxy etc.: o servidor não
+        // chegou a gravar nada, então o celular informa.
+        reportAttendanceError(
+          'SERVER_UNAVAILABLE',
+          `Resposta inválida do servidor (HTTP ${response.status})`,
+          `status=${response.status}`
+        )
+        throw new Error(`o servidor não respondeu corretamente (HTTP ${response.status})`)
+      }
 
       if (response.ok && result.success) {
         console.log('✅ [QR] Ponto registrado com sucesso!')
@@ -518,6 +546,10 @@ export default function EmployeePage() {
     } catch (error) {
       const err = error as Error
       console.error('❌ [QR] Erro ao processar registro:', err)
+      if (!reachedServer) {
+        // fetch rejeita (TypeError) quando não há conexão com o servidor.
+        reportAttendanceError('NETWORK_ERROR', err.message || 'Falha de rede', err.name)
+      }
       setCameraError(`Erro ao registrar ponto: ${err.message}`)
       setQrResult('')
 
@@ -986,6 +1018,14 @@ export default function EmployeePage() {
                               } catch (error) {
                                 const permError = error as Error
                                 console.error('❌ [CAMERA] Permissão negada:', permError)
+                                reportAttendanceError(
+                                  cameraErrorCode(
+                                    permError,
+                                    detectInAppBrowser(navigator.userAgent)
+                                  ),
+                                  permError.message || 'Permissão da câmera negada',
+                                  `${permError.name || 'Erro'} ao tocar em "Permitir Câmera"`
+                                )
                                 setCameraPermission('denied')
                                 setCameraError(
                                   'Permissão da câmera é necessária para escanear QR codes'

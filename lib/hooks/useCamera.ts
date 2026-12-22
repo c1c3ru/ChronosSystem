@@ -3,6 +3,8 @@
 import { useState, useRef, useCallback, useEffect } from 'react'
 import { qrLogger } from '@/lib/logger'
 import { describeCameraError, detectInAppBrowser, isIOSDevice } from '@/lib/camera-errors'
+import { cameraErrorCode } from '@/lib/attendance-errors'
+import { reportAttendanceError } from '@/lib/report-attendance-error'
 
 interface UseCameraProps {
   onStreamStarted?: (stream: MediaStream) => void
@@ -206,7 +208,13 @@ export function useCamera({ onStreamStarted, onStreamStopped, onError }: UseCame
           ios: isIOSDevice(navigator.userAgent, navigator.maxTouchPoints),
           inApp: detectInAppBrowser(navigator.userAgent),
         })
-        fail(describeCameraError(err, errorContext()))
+        const message = describeCameraError(err, errorContext())
+        reportAttendanceError(
+          cameraErrorCode(err, detectInAppBrowser(navigator.userAgent)),
+          message,
+          `${e?.name || 'Erro'}: ${e?.message || 'sem detalhe'}`
+        )
+        fail(message)
       }
     },
     [fail]
