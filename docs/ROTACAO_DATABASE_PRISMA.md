@@ -96,11 +96,11 @@ prática o formato bateu em todas as execuções testadas.
 Em `https://github.com/c1c3ru/ChronosSystem/settings/secrets/actions`,
 adicione (ou via `gh secret set <NOME> --repo c1c3ru/ChronosSystem`):
 
-| Secret                 | Onde conseguir                                                                                                    | Status |
-| ----------------------- | ------------------------------------------------------------------------------------------------------------------ | --- |
-| `PRISMA_SERVICE_TOKEN`  | Prisma Console (`console.prisma.io`) → workspace → Settings → Service Tokens → New Service Token.                   | ✅ configurado |
-| `PRISMA_DATABASE_ID`    | `GET https://api.prisma.io/v1/databases` com o Service Token acima — pegue o `id` do banco do chronos-system.       | ✅ configurado (`db_cmhm1pq02082gyrfkx6krt7xx`) |
-| `VERCEL_TOKEN`          | `vercel.com/account/tokens` → Create Token. Precisa de acesso de escrita ao projeto `chronos-system` (env vars e deployments). | ✅ configurado |
+| Secret                 | Onde conseguir                                                                                                                 | Status                                          |
+| ---------------------- | ------------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------- |
+| `PRISMA_SERVICE_TOKEN` | Prisma Console (`console.prisma.io`) → workspace → Settings → Service Tokens → New Service Token.                              | ✅ configurado                                  |
+| `PRISMA_DATABASE_ID`   | `GET https://api.prisma.io/v1/databases` com o Service Token acima — pegue o `id` do banco do chronos-system.                  | ✅ configurado (`db_cmhm1pq02082gyrfkx6krt7xx`) |
+| `VERCEL_TOKEN`         | `vercel.com/account/tokens` → Create Token. Precisa de acesso de escrita ao projeto `chronos-system` (env vars e deployments). | ✅ configurado                                  |
 
 `VERCEL_PROJECT_ID`, `VERCEL_TEAM_ID` e os IDs das variáveis `DATABASE_URL`/
 `DIRECT_URL` já estão fixos no workflow (não são segredos — são só
