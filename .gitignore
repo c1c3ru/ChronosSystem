@@ -84,3 +84,11 @@ docs/security-audit/.venv/
 docs/security-audit/_charts/
 docs/security-audit/__pycache__/
 .env*
+
+# Segredos que não devem ir para o git
+# TestSprite grava a chave de API neste arquivo a cada execução
+testsprite_tests/tmp/config.json
+# Credenciais OAuth baixadas do Google Cloud
+client_secret_*.json
+# Arquivos colados por ferramentas (já houve .env do Vercel aqui)
+attached_assets/

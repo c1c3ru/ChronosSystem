@@ -1,0 +1,9 @@
+# Configuração do GitGuardian (ggshield).
+# A pasta .next é saída de build do Next.js. Ela já foi versionada por engano
+# em 2025 e contém chaves geradas a cada build (preview mode e server actions),
+# que não são usadas em produção, pois o Vercel compila do zero a cada deploy.
+# A pasta está no .gitignore desde então.
+version: 2
+secret:
+  ignored_paths:
+    - ".next/**/*"
