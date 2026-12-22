@@ -16,6 +16,7 @@ const PUBLIC_ROUTES = [
 // Rotas públicas por prefixo
 const PUBLIC_PREFIXES = [
   '/api/auth',
+  '/api/health',
   '/api/kiosk',
   '/api/reset-password',
   '/api/notifications/cron',
