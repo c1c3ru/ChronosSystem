@@ -10,6 +10,81 @@ const getSecret = () => {
   return secret
 }
 
+/**
+ * Chave antiga do QR_SECRET, mantida depois de uma troca (rotação).
+ * `retiredAt` é o momento a partir do qual a chave deixou de ser usada.
+ */
+export interface RetiredQRSecret {
+  secret: string
+  retiredAt: number // epoch em ms
+}
+
+/**
+ * Por quanto tempo um QR code assinado com uma chave aposentada ainda é aceito.
+ * Cobre o QR do admin (5 min) e o tempo que o quiosque leva para buscar a
+ * semente nova (ver KIOSK_SEED_REFRESH_MS em app/kiosk/page.tsx).
+ */
+export const QR_PREVIOUS_GRACE_MS = 60 * 60 * 1000
+
+/**
+ * Lê QR_SECRET_PREVIOUS: lista JSON de chaves aposentadas, no formato
+ * [{"secret": "...", "retiredAt": "2026-12-22T03:00:00Z"}].
+ * Entradas inválidas são ignoradas para não derrubar a aplicação.
+ */
+export function getPreviousSecrets(): RetiredQRSecret[] {
+  const raw = process.env.QR_SECRET_PREVIOUS
+  if (!raw || !raw.trim()) return []
+
+  try {
+    const parsed: unknown = JSON.parse(raw)
+    if (!Array.isArray(parsed)) throw new Error('QR_SECRET_PREVIOUS deve ser uma lista JSON')
+
+    return parsed.flatMap((entry) => {
+      if (!entry || typeof entry !== 'object') return []
+      const { secret, retiredAt } = entry as { secret?: unknown; retiredAt?: unknown }
+      const retiredAtMs = typeof retiredAt === 'string' ? Date.parse(retiredAt) : NaN
+      if (typeof secret !== 'string' || secret.length < 32 || Number.isNaN(retiredAtMs)) {
+        return []
+      }
+      return [{ secret, retiredAt: retiredAtMs }]
+    })
+  } catch (error) {
+    qrLogger.error('QR_SECRET_PREVIOUS inválido; chaves antigas ignoradas', {
+      error: error instanceof Error ? error.message : String(error),
+    })
+    return []
+  }
+}
+
+/** Chaves aceitas para validar um QR code agora: a atual e as aposentadas há pouco. */
+function getQRValidationSecrets(now: number = Date.now()): string[] {
+  const previous = getPreviousSecrets()
+    .filter((p) => now <= p.retiredAt + QR_PREVIOUS_GRACE_MS)
+    .map((p) => p.secret)
+  return [getSecret(), ...previous]
+}
+
+/**
+ * Chaves aceitas para conferir o hash de um registro: a atual e as que ainda
+ * estavam em uso no momento do registro. Uma chave antiga não valida registros
+ * criados depois que ela foi aposentada.
+ */
+function getRecordValidationSecrets(recordTimestamp: number): string[] {
+  const previous = getPreviousSecrets()
+    .filter((p) => recordTimestamp <= p.retiredAt)
+    .map((p) => p.secret)
+  return [getSecret(), ...previous]
+}
+
+function timingSafeEqualBase64url(expected: string, received: string): boolean {
+  const expectedBuffer = Buffer.from(expected, 'base64url')
+  const receivedBuffer = Buffer.from(received, 'base64url')
+  return (
+    expectedBuffer.length === receivedBuffer.length &&
+    crypto.timingSafeEqual(expectedBuffer, receivedBuffer)
+  )
+}
+
 export interface QRPayload {
   machineId: string
   timestamp: number
@@ -85,20 +160,17 @@ export function validateSecureQR(qrData: string): {
 
     const [payloadBase64, receivedSignature] = parts
 
-    // Recalcular assinatura
-    const expectedSignature = crypto
-      .createHmac('sha256', getSecret())
-      .update(payloadBase64)
-      .digest('base64url')
+    // Recalcular assinatura com a chave atual (e, logo após uma troca, com a anterior)
+    const signatureMatches = getQRValidationSecrets().some((secret) => {
+      const expectedSignature = crypto
+        .createHmac('sha256', secret)
+        .update(payloadBase64)
+        .digest('base64url')
+      // Verificação timing-safe
+      return timingSafeEqualBase64url(expectedSignature, receivedSignature)
+    })
 
-    // Verificação timing-safe
-    const expectedBuffer = Buffer.from(expectedSignature, 'base64url')
-    const receivedBuffer = Buffer.from(receivedSignature, 'base64url')
-
-    if (
-      expectedBuffer.length !== receivedBuffer.length ||
-      !crypto.timingSafeEqual(expectedBuffer, receivedBuffer)
-    ) {
+    if (!signatureMatches) {
       return { isValid: false, error: 'Assinatura inválida' }
     }
 
@@ -134,7 +206,7 @@ export function validateClientSecureQR(qrData: string): {
   error?: string
 } {
   try {
-    const secret = getSecret()
+    const secrets = getQRValidationSecrets()
 
     const parts = qrData.split('.')
     if (parts.length !== 2) {
@@ -150,27 +222,27 @@ export function validateClientSecureQR(qrData: string): {
       return { isValid: false, error: 'Payload incompleto' }
     }
 
-    // Derivar o machineSecret igual fizemos no endpoint /api/kiosk/init
-    const machineSecretHex = crypto
-      .createHmac('sha256', secret)
-      .update(payload.machineId)
-      .digest('hex')
+    // Derivar o machineSecret igual fizemos no endpoint /api/kiosk/init, com a
+    // chave atual e, logo após uma troca, com a anterior (quiosque ainda não
+    // buscou a semente nova).
+    const signatureMatches = secrets.some((secret) => {
+      const machineSecretHex = crypto
+        .createHmac('sha256', secret)
+        .update(payload.machineId)
+        .digest('hex')
 
-    const machineSecretBuffer = Buffer.from(machineSecretHex, 'hex')
+      const machineSecretBuffer = Buffer.from(machineSecretHex, 'hex')
 
-    // Recalcular assinatura com o machineSecret
-    const expectedSignature = crypto
-      .createHmac('sha256', machineSecretBuffer)
-      .update(payloadBase64)
-      .digest('base64url')
+      // Recalcular assinatura com o machineSecret
+      const expectedSignature = crypto
+        .createHmac('sha256', machineSecretBuffer)
+        .update(payloadBase64)
+        .digest('base64url')
 
-    const expectedBuffer = Buffer.from(expectedSignature, 'base64url')
-    const receivedBuffer = Buffer.from(receivedSignature, 'base64url')
+      return timingSafeEqualBase64url(expectedSignature, receivedSignature)
+    })
 
-    if (
-      expectedBuffer.length !== receivedBuffer.length ||
-      !crypto.timingSafeEqual(expectedBuffer, receivedBuffer)
-    ) {
+    if (!signatureMatches) {
       return { isValid: false, error: 'Assinatura inválida' }
     }
 
@@ -209,8 +281,19 @@ export function generateRecordHash(
   timestamp: number,
   prevHash?: string
 ): string {
+  return computeRecordHash(getSecret(), userId, machineId, type, timestamp, prevHash)
+}
+
+function computeRecordHash(
+  secret: string,
+  userId: string,
+  machineId: string,
+  type: string,
+  timestamp: number,
+  prevHash?: string
+): string {
   const data = `${userId}:${machineId}:${type}:${timestamp}:${prevHash || ''}`
-  return crypto.createHmac('sha256', getSecret()).update(data).digest('hex')
+  return crypto.createHmac('sha256', secret).update(data).digest('hex')
 }
 
 /**
@@ -225,21 +308,25 @@ export function verifyRecordHash(record: {
   prevHash?: string | null
   hash: string
 }): boolean {
-  const expectedHash = generateRecordHash(
-    record.userId,
-    record.machineId,
-    record.type,
-    record.timestamp,
-    record.prevHash || undefined
-  )
-
-  const expectedBuffer = Buffer.from(expectedHash, 'hex')
   const receivedBuffer = Buffer.from(record.hash, 'hex')
 
-  return (
-    expectedBuffer.length === receivedBuffer.length &&
-    crypto.timingSafeEqual(expectedBuffer, receivedBuffer)
-  )
+  // Registros antigos foram assinados com a chave que estava em uso na época:
+  // depois de uma troca do QR_SECRET, eles continuam válidos pela chave antiga.
+  return getRecordValidationSecrets(record.timestamp).some((secret) => {
+    const expectedHash = computeRecordHash(
+      secret,
+      record.userId,
+      record.machineId,
+      record.type,
+      record.timestamp,
+      record.prevHash || undefined
+    )
+    const expectedBuffer = Buffer.from(expectedHash, 'hex')
+    return (
+      expectedBuffer.length === receivedBuffer.length &&
+      crypto.timingSafeEqual(expectedBuffer, receivedBuffer)
+    )
+  })
 }
 
 export interface HashChainRecord {

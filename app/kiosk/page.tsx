@@ -37,6 +37,10 @@ interface Machine {
   isActive: boolean
 }
 
+// A cada 10 minutos o quiosque busca a semente de novo (ver QR_PREVIOUS_GRACE_MS
+// em lib/qr-security.ts, que precisa ser maior que este intervalo).
+const KIOSK_SEED_REFRESH_MS = 10 * 60 * 1000
+
 export default function KioskPage() {
   const [currentTime, setCurrentTime] = useState<Date | null>(null)
   const [qrCodeUrl, setQrCodeUrl] = useState('')
@@ -142,6 +146,29 @@ export default function KioskPage() {
 
     return () => clearInterval(timer)
   }, [])
+
+  // Renova a semente do terminal de tempos em tempos. Depois de uma troca do
+  // QR_SECRET, o quiosque passa a usar a chave nova sem precisar recarregar a
+  // página. Em caso de erro, mantém a semente atual e tenta no próximo ciclo.
+  useEffect(() => {
+    if (!kioskSecret || !selectedMachineId) return
+
+    const interval = setInterval(async () => {
+      try {
+        const response = await fetch(`/api/kiosk/init?machineId=${selectedMachineId}`, {
+          headers: { 'x-kiosk-secret': kioskSecret },
+        })
+        if (response.ok) {
+          const data = await response.json()
+          if (data.machineSecret) setMachineSecret(data.machineSecret)
+        }
+      } catch {
+        // sem rede no momento: segue com a semente atual
+      }
+    }, KIOSK_SEED_REFRESH_MS)
+
+    return () => clearInterval(interval)
+  }, [kioskSecret, selectedMachineId])
 
   // Gerar QR code dinâmico usando Web Crypto API Client-Side
   const generateQRCode = useCallback(async () => {
