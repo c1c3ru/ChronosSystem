@@ -108,8 +108,10 @@ jobs:
           FLAG=""
           if [ "$MODO" = "gravar" ]; then FLAG="--apply"; fi
           STATUS=0
+          # O GitHub recusa anexo vazio, e a junção que dá certo não escreve nada no log.
+          echo "Início: $(date -u +%FT%TZ)" > "$RUNNER_TEMP/merge/execucao.log"
           npx tsx scripts/merge/run.ts "$RUNNER_TEMP/merge/relatorio.md" $FLAG \
-            > "$RUNNER_TEMP/merge/execucao.log" 2>&1 || STATUS=$?
+            >> "$RUNNER_TEMP/merge/execucao.log" 2>&1 || STATUS=$?
           if [ ! -f "$RUNNER_TEMP/merge/relatorio.md" ]; then
             echo "A junção falhou. O motivo está em execucao.log." > "$RUNNER_TEMP/merge/relatorio.md"
           fi
