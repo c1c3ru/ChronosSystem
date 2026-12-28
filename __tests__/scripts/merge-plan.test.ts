@@ -69,11 +69,14 @@ describe('planMerge', () => {
           point('cedo', 'novo', 'ENTRY', '2026-12-22T14:30:00'),
           point('depois', 'novo', 'ENTRY', '2026-12-22T14:50:00'),
         ],
+        justifications: [{ id: 'j0', userId: 'novo', reviewedBy: null, createdAt: BEFORE }],
       }),
       target
     )
     expect(plan.insert.attendanceRecords.map((r) => r.id)).toEqual(['depois'])
     expect(plan.review.join()).toContain('1 ponto(s) do Prisma anteriores à troca')
+    expect(plan.insert.justifications).toEqual([])
+    expect(plan.review.join()).toContain('1 justificativa(s) do Prisma anteriores à troca')
   })
 
   it('não insere nada ao rodar de novo, mas volta a recalcular os saldos', () => {

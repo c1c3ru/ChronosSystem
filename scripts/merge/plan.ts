@@ -80,9 +80,14 @@ export function planMerge(source: Snapshot, target: Snapshot): MergePlan {
 
   const records = missingById(source.attendanceRecords, target.attendanceRecords)
   const newRecords = records.filter((r) => r.timestamp >= CUTOFF_ATTENDANCE)
-  const justifications = missingById(source.justifications, target.justifications).filter((j) =>
-    isNew(j.createdAt)
-  )
+  const missingJustifications = missingById(source.justifications, target.justifications)
+  const justifications = missingJustifications.filter((j) => isNew(j.createdAt))
+  const oldJustifications = missingJustifications.length - justifications.length
+  if (oldJustifications > 0) {
+    review.push(
+      `${oldJustifications} justificativa(s) do Prisma anteriores à troca, fora do Supabase, não trazidas`
+    )
+  }
   const auditLogs = missingById(source.auditLogs, target.auditLogs).filter((a) =>
     isNew(a.timestamp)
   )
