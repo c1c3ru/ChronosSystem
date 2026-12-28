@@ -31,3 +31,29 @@ execução tiraria a produção do Supabase outra vez.
 
 Para trocar a senha do Supabase, use Project Settings > Database no painel e
 atualize as duas variáveis na Vercel em seguida.
+
+## Voltar ao Supabase sem perder os dados de 22/12 em diante
+
+O que foi gravado no Prisma depois da troca é juntado pelo workflow "Juntar no
+Supabase os dados do Prisma" (`scripts/merge/`). Os alunos são ligados pelo
+e-mail, porque 22 deles ganharam um id novo no Prisma.
+
+1. Rode o backup com os dois bancos (`BACKUP_EXTRA_DATABASE_URL` apontando para
+   o Supabase).
+2. Rode a junção no modo **simular** e leia o relatório, que fica como release
+   no repositório privado de backup.
+3. Rode no modo **gravar**, em horário sem alunos registrando ponto.
+4. Troque `DATABASE_URL` e `DIRECT_URL` na Vercel e faça o deploy. Troque também
+   o `NEXTAUTH_SECRET`: quem está logado carrega o id do Prisma, que não existe
+   no Supabase, e precisa entrar de novo.
+5. Rode **gravar** outra vez, para trazer pontos feitos durante a troca. Repetir
+   é seguro: o que já foi trazido não entra de novo.
+6. Confira os totais e só então ligue o espelho (`BACKUP_MIRROR_ENABLED`).
+
+A junção só insere. Perfis, formulários e justificativas que já existem no
+Supabase ficam como estão, e as diferenças saem no relatório. O saldo de horas
+dos dias trazidos é recalculado.
+
+A auditoria da cadeia de hash acusa os pontos trazidos de alunos recadastrados:
+o hash foi assinado com o id do Prisma. Os ids originais ficam no `AuditLog`,
+ação `ATTENDANCE_MERGED`.

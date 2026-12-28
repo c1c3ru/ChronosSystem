@@ -1,0 +1,129 @@
+name: 🔀 Juntar no Supabase os dados do Prisma
+
+# Uso único, na volta ao Supabase: traz o que foi gravado no Prisma desde
+# 22/12/2026. Passo a passo: docs/BANCO_DE_PRODUCAO.md
+#
+# Este repositório é público, e os logs também: o relatório, que tem nomes de
+# alunos, vai para o repositório privado de backup. Nunca imprima dados aqui.
+
+on:
+  workflow_dispatch:
+    inputs:
+      modo:
+        description: 'Simular não grava nada; gravar insere no Supabase'
+        type: choice
+        options: [simular, gravar]
+        default: simular
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+
+env:
+  PRISMA_API: https://api.prisma.io/v1
+  BACKUP_REPO: ${{ vars.BACKUP_REPO || 'c1c3ru/chronos-backups' }}
+
+jobs:
+  merge:
+    name: Juntar (${{ inputs.modo }})
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Conferir os segredos e o destino do relatório
+        env:
+          BACKUP_EXTRA_DATABASE_URL: ${{ secrets.BACKUP_EXTRA_DATABASE_URL }}
+          BACKUP_REPO_TOKEN: ${{ secrets.BACKUP_REPO_TOKEN }}
+          PRISMA_SERVICE_TOKEN: ${{ secrets.PRISMA_SERVICE_TOKEN }}
+          PRISMA_DATABASE_ID: ${{ secrets.PRISMA_DATABASE_ID }}
+          GH_TOKEN: ${{ secrets.BACKUP_REPO_TOKEN }}
+        run: |
+          for NAME in BACKUP_EXTRA_DATABASE_URL BACKUP_REPO_TOKEN PRISMA_SERVICE_TOKEN PRISMA_DATABASE_ID; do
+            if [ -z "${!NAME}" ]; then
+              echo "::error::Falta o segredo $NAME."
+              exit 1
+            fi
+          done
+          if [ "$(gh api "repos/$BACKUP_REPO" --jq .private)" != "true" ]; then
+            echo "::error::O repositório de backup não é privado ou o token não o acessa."
+            exit 1
+          fi
+
+      # extra-manifest.json só existe na cópia que inclui os dois bancos.
+      - name: Exigir uma cópia dos dois bancos nas últimas 24 horas
+        if: inputs.modo == 'gravar'
+        env:
+          GH_TOKEN: ${{ secrets.BACKUP_REPO_TOKEN }}
+        run: |
+          RECENT=$(gh api "repos/$BACKUP_REPO/releases?per_page=30" --jq '[.[]
+            | select(.tag_name | startswith("backup-"))
+            | select((now - (.published_at | fromdate)) < 86400)
+            | select(any(.assets[]; .name == "extra-manifest.json"))] | length')
+          if [ "$RECENT" = "0" ]; then
+            echo "::error::Rode antes o backup com os dois bancos: não há cópia das últimas 24 horas."
+            exit 1
+          fi
+
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+
+      - run: npm ci
+
+      - run: npx prisma generate
+
+      - name: Criar credencial temporária do Prisma
+        id: source
+        env:
+          TOKEN: ${{ secrets.PRISMA_SERVICE_TOKEN }}
+          DATABASE_ID: ${{ secrets.PRISMA_DATABASE_ID }}
+        run: |
+          RESPONSE=$(curl -sf --max-time 30 -X POST "$PRISMA_API/databases/$DATABASE_ID/connections" \
+            -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+            -d '{"name":"juncao-temporaria"}')
+          ID=$(jq -r '.id // .data.id // empty' <<< "$RESPONSE")
+          URL=$(jq -r '.endpoints.direct.connectionString // .data.endpoints.direct.connectionString // empty' <<< "$RESPONSE")
+          echo "id=$ID" >> "$GITHUB_OUTPUT"
+          if [ -z "$ID" ] || [ -z "$URL" ]; then
+            echo "::error::O Prisma não devolveu a conexão."
+            exit 1
+          fi
+          echo "::add-mask::$URL"
+          echo "url=$URL" >> "$GITHUB_OUTPUT"
+
+      - name: Juntar
+        env:
+          SOURCE_DATABASE_URL: ${{ steps.source.outputs.url }}
+          TARGET_DATABASE_URL: ${{ secrets.BACKUP_EXTRA_DATABASE_URL }}
+          GH_TOKEN: ${{ secrets.BACKUP_REPO_TOKEN }}
+          MODO: ${{ inputs.modo }}
+        run: |
+          mkdir -m 700 "$RUNNER_TEMP/merge"
+          FLAG=""
+          if [ "$MODO" = "gravar" ]; then FLAG="--apply"; fi
+          STATUS=0
+          npx tsx scripts/merge/run.ts "$RUNNER_TEMP/merge/relatorio.md" $FLAG \
+            > "$RUNNER_TEMP/merge/execucao.log" 2>&1 || STATUS=$?
+          if [ ! -f "$RUNNER_TEMP/merge/relatorio.md" ]; then
+            echo "A junção falhou. O motivo está em execucao.log." > "$RUNNER_TEMP/merge/relatorio.md"
+          fi
+          TAG="juncao-$MODO-$(date -u +%Y%m%d-%H%M%S)"
+          gh release create "$TAG" "$RUNNER_TEMP/merge/execucao.log" --repo "$BACKUP_REPO" \
+            --title "$TAG" --notes-file "$RUNNER_TEMP/merge/relatorio.md" --latest=false > /dev/null
+          echo "Relatório na release $TAG do repositório privado de backup."
+          exit "$STATUS"
+
+      - name: Apagar a credencial temporária do Prisma
+        if: always() && steps.source.outputs.id != ''
+        env:
+          TOKEN: ${{ secrets.PRISMA_SERVICE_TOKEN }}
+          ID: ${{ steps.source.outputs.id }}
+        run: |
+          curl -sf --max-time 30 --retry 3 -X DELETE "$PRISMA_API/connections/$ID" \
+            -H "Authorization: Bearer $TOKEN" > /dev/null
