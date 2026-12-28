@@ -75,6 +75,8 @@ A aplicação sobe em `http://localhost:5000`.
 
 O deploy é feito na Vercel, com banco PostgreSQL no Supabase. O script `vercel-build` roda `prisma migrate deploy` (aplicando migrações pendentes) **somente no ambiente de produção** (`VERCEL_ENV=production`) antes do build — uma migração que falhe em produção interrompe o deploy, em vez de subir com o schema desatualizado. Em preview/desenvolvimento essa etapa é pulada, já que esses ambientes não têm `DIRECT_URL` configurada.
 
+O banco e o app têm backup diário criptografado; veja [Backup e recuperação](docs/BACKUP_E_RECUPERACAO.md).
+
 Os cron jobs de notificação (`/api/cron/daily-justification-check`, `/api/notifications/cron`) são autenticados por `CRON_SECRET` e devem ser agendados externamente (ex.: Vercel Cron ou GitHub Actions).
 
 ## Testes
