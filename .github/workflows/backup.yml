@@ -122,6 +122,11 @@ jobs:
           if [ -n "$PREVIOUS" ]; then
             ALERTS=$(node "$GITHUB_WORKSPACE/scripts/backup/check.mjs" loss previous/manifest.json manifest.json) || true
           fi
+          # Com o alerta a execução para aqui, então o espelho nunca apaga um banco
+          # em que o site ainda grava.
+          if [ -f site-manifest.json ]; then
+            ALERTS="${ALERTS:+$ALERTS$'\n'}O site grava num banco (DATABASE_URL) diferente do DIRECT_URL. Os dois foram copiados."
+          fi
           {
             echo "${ALERTS:-Nenhuma queda de dados em relação à cópia anterior.}"
             echo
@@ -138,7 +143,7 @@ jobs:
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
           if [ -n "$ALERTS" ]; then
             echo "data_loss=true" >> "$GITHUB_OUTPUT"
-            echo "::error::Possível perda de dados. Detalhes na release $TAG do repositório de backup."
+            echo "::error::Possível perda de dados ou banco trocado. Detalhes na release $TAG do repositório de backup."
             exit 1
           fi
 
@@ -222,7 +227,7 @@ jobs:
             const run = `${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`
             const body = [
               loss
-                ? 'O backup foi guardado, mas o banco tem bem menos dados que na cópia anterior ou mudou de provedor. Os números estão na release mais recente do repositório privado de backup.'
+                ? 'O backup foi guardado, mas o banco tem bem menos dados que na cópia anterior, mudou de provedor ou não é o mesmo em que o site grava (DATABASE_URL e DIRECT_URL diferentes). Os números estão na release mais recente do repositório privado de backup.'
                 : 'A cópia ou a atualização do espelho não foi concluída hoje. As cópias anteriores continuam guardadas.',
               '',
               `Logs: ${run}`,

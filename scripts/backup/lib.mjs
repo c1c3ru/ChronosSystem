@@ -62,6 +62,8 @@ export function toLibpqUrl(raw) {
   }
   // Mesmo servidor, outra porta: 6543 é o modo "transaction", que o pg_dump não suporta.
   if (url.hostname.endsWith('.pooler.supabase.com') && url.port === '6543') url.port = '5432'
+  // No Prisma Postgres, "pooled." é o mesmo banco atrás de um pooler.
+  if (url.hostname === 'pooled.db.prisma.io') url.hostname = 'db.prisma.io'
   for (const name of [...url.searchParams.keys()]) {
     if (!LIBPQ_PARAMS.has(name)) url.searchParams.delete(name)
   }
@@ -71,6 +73,20 @@ export function toLibpqUrl(raw) {
 /** Provedor do banco (ex.: "supabase.com"), sem expor o endereço completo. */
 export function databaseProvider(raw) {
   return new URL(toLibpqUrl(raw)).hostname.split('.').slice(-2).join('.')
+}
+
+/**
+ * Diz se duas conexões levam ao mesmo banco: mesmo provedor e, no Supabase, mesmo
+ * projeto (o pooler o identifica no usuário, "postgres.<projeto>"). Dois bancos do
+ * Prisma não são distinguidos, porque lá o usuário muda a cada credencial.
+ */
+export function isSameDatabase(a, b) {
+  const identity = (raw) => {
+    const provider = databaseProvider(raw)
+    if (provider !== 'supabase.com') return provider
+    return `${provider}/${new URL(toLibpqUrl(raw)).username.split('.')[1]}`
+  }
+  return identity(a) === identity(b)
 }
 
 /**

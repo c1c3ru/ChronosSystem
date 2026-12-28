@@ -9,13 +9,14 @@ avisa por e-mail; se acontecer, reative na mesma tela.
 
 ## O que cada cópia contém
 
-| Item                                    | Conteúdo                                                                       |
-| --------------------------------------- | ------------------------------------------------------------------------------ |
-| `production.dump`                       | Banco que o site usa naquele momento (o endereço é lido da Vercel a cada vez). |
-| `extra.dump`                            | Segundo banco, se `BACKUP_EXTRA_DATABASE_URL` estiver configurado.             |
-| `app.tar.gz`                            | Código da versão atual da `main`.                                              |
-| `env-production.json`                   | Variáveis de produção da Vercel e a lista das que ela não deixa ler.           |
-| `manifest.json` (fora do pacote também) | Número de linhas de cada tabela, provedor do banco e commit.                   |
+| Item                                    | Conteúdo                                                                             |
+| --------------------------------------- | ------------------------------------------------------------------------------------ |
+| `production.dump`                       | Banco que o site usa naquele momento (o endereço é lido da Vercel a cada vez).       |
+| `extra.dump`                            | Segundo banco, se `BACKUP_EXTRA_DATABASE_URL` estiver configurado.                   |
+| `site.dump`                             | Banco em que o site grava (`DATABASE_URL`), só quando não é o mesmo do `DIRECT_URL`. |
+| `app.tar.gz`                            | Código da versão atual da `main`.                                                    |
+| `env-production.json`                   | Variáveis de produção da Vercel e a lista das que ela não deixa ler.                 |
+| `manifest.json` (fora do pacote também) | Número de linhas de cada tabela, provedor do banco e commit.                         |
 
 O pacote é criptografado (AES-256) e guardado como release em
 [`c1c3ru/chronos-backups`](https://github.com/c1c3ru/chronos-backups/releases),
@@ -35,7 +36,8 @@ podem mais ser conferidos.
 - **A cópia funciona:** toda execução restaura o banco num PostgreSQL
   descartável e compara a contagem de cada tabela com o original.
 - **Os dados não sumiram:** a execução falha e abre uma Issue se o banco de
-  produção mudar de provedor, ou se uma tabela importante perder mais de 10% das
+  produção mudar de provedor, se `DATABASE_URL` e `DIRECT_URL` apontarem para
+  bancos diferentes (os dois são copiados), ou se uma tabela importante perder mais de 10% das
   linhas em relação à cópia anterior. A cópia é guardada mesmo assim, e nenhuma
   antiga é apagada nesse dia.
 
@@ -107,7 +109,8 @@ Precisa de `gpg`, Node 18+ e cliente do PostgreSQL 17 (`pg_restore`, `psql`).
    ```
 
    O script recusa um banco que já tenha tabelas e, ao final, confere as
-   contagens. Use `--source extra` para restaurar o segundo banco do pacote.
+   contagens. Use `--source extra` ou `--source site` para restaurar outro
+   banco do pacote.
 
 4. Na Vercel, aponte `DATABASE_URL` e `DIRECT_URL` para o banco novo e faça um
    redeploy.
