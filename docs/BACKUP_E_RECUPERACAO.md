@@ -75,6 +75,8 @@ depois de cada backup verificado, ele é substituído pela cópia do dia.
   espelho no dia seguinte; nas cópias, continua por 30 dias.
 - Se o backup acusar perda de dados, o espelho não é atualizado.
 - Usa os segredos `PRISMA_SERVICE_TOKEN` e `PRISMA_DATABASE_ID`, que já existem.
+- As políticas RLS do Supabase não vão para o espelho, porque o Prisma não deixa
+  criar os papéis que elas citam. O site não depende delas.
 - O espelho é recusado se estiver no mesmo provedor da produção.
 
 **Para ligar:** só depois que os pontos feitos no Prisma desde 22/12/2026
