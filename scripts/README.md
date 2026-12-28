@@ -68,3 +68,8 @@ node scripts/remove-user.js cti.maracanau@ifce.edu.br
 - Problemas de migração de dados
 
 ⚠️ **Atenção**: Este script remove permanentemente o usuário e seus dados. Use com cuidado.
+
+## backup/
+
+Gera (`create.sh`, usado pelo workflow diário) e restaura (`restore.sh`) backups do
+banco e do app. Passo a passo em [`docs/BACKUP_E_RECUPERACAO.md`](../docs/BACKUP_E_RECUPERACAO.md).
