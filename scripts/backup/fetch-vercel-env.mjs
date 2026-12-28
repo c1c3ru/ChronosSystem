@@ -1,5 +1,6 @@
 // Lê na Vercel as variáveis de produção e grava:
 //   <pasta>/database-url          conexão direta do banco que está em produção
+//   <pasta>/site-database-url     conexão do site, só se ele grava em OUTRO banco
 //   <pasta>/env-production.json   variáveis legíveis + nomes das que não são
 //
 // Perguntar à Vercel, em vez de guardar a conexão num segredo do GitHub, faz o
@@ -10,7 +11,7 @@
 //      node fetch-vercel-env.mjs <pasta>
 import { writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { databaseProvider, toLibpqUrl } from './lib.mjs'
+import { databaseProvider, isSameDatabase, toLibpqUrl } from './lib.mjs'
 
 const [outDir] = process.argv.slice(2)
 const { VERCEL_TOKEN, VERCEL_PROJECT_ID, VERCEL_TEAM_ID } = process.env
@@ -56,15 +57,27 @@ if (!connection) {
     'DIRECT_URL de produção não pôde ser lida na Vercel (ausente ou marcada como "sensitive").'
   )
 }
-const url = toLibpqUrl(connection)
-mask(url)
-mask(new URL(url).password)
-mask(decodeURIComponent(new URL(url).password))
-mask(new URL(url).username)
-mask(new URL(url).hostname)
-
 const options = { mode: 0o600 }
-writeFileSync(join(outDir, 'database-url'), url, options)
+function saveConnection(file, raw) {
+  const url = toLibpqUrl(raw)
+  const { username, password, hostname } = new URL(url)
+  for (const value of [url, password, decodeURIComponent(password), username, hostname]) mask(value)
+  writeFileSync(join(outDir, file), url, options)
+}
+saveConnection('database-url', connection)
+
+// O site grava pela DATABASE_URL. Se ela aponta para outro banco, é lá que estão
+// os pontos novos: esse banco também é copiado, e o workflow alerta.
+try {
+  if (!isSameDatabase(values.DATABASE_URL ?? '', connection)) {
+    saveConnection('site-database-url', values.DATABASE_URL)
+    console.log('::warning::DATABASE_URL e DIRECT_URL apontam para bancos diferentes.')
+  }
+} catch {
+  console.log(
+    '::warning::Não foi possível conferir se DATABASE_URL e DIRECT_URL são o mesmo banco.'
+  )
+}
 writeFileSync(
   join(outDir, 'env-production.json'),
   JSON.stringify({ values, unreadable: unreadable.sort() }, null, 2),

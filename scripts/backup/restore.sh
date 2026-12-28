@@ -4,7 +4,8 @@
 #   restore.sh chronos-backup.tar.gpg pasta-de-saida
 #   restore.sh chronos-backup.tar.gpg pasta-de-saida --database-url "postgresql://..."
 #
-# --source extra restaura o segundo banco do pacote em vez do de produção.
+# --source extra (segundo banco) ou --source site (banco em que o site gravava,
+# se era outro) restaura esse banco do pacote em vez do de produção.
 # Por segurança só restaura num banco VAZIO. --overwrite permite substituir um
 # banco com dados: tudo o que está nele é apagado.
 set -euo pipefail
@@ -13,14 +14,14 @@ umask 077
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$HERE/common.sh"
 
-usage() { sed -n '2,9p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//' >&2; exit 2; }
+usage() { sed -n '2,10p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//' >&2; exit 2; }
 [ $# -ge 2 ] || usage
 FILE="$1"; OUT="$2"; shift 2
 TARGET=""; OVERWRITE=false; SOURCE=production
 while [ $# -gt 0 ]; do
   case "$1" in
     --database-url) TARGET="${2:?informe a conexão}"; shift 2 ;;
-    --source) SOURCE="${2:?informe production ou extra}"; shift 2 ;;
+    --source) SOURCE="${2:?informe production, extra ou site}"; shift 2 ;;
     --overwrite) OVERWRITE=true; shift ;;
     *) usage ;;
   esac
@@ -38,7 +39,7 @@ echo "Backup aberto em $OUT"
 
 case "$SOURCE" in
   production) MANIFEST="$OUT/manifest.json" ;;
-  extra) MANIFEST="$OUT/extra-manifest.json" ;;
+  extra | site) MANIFEST="$OUT/$SOURCE-manifest.json" ;;
   *) usage ;;
 esac
 if [ ! -f "$OUT/$SOURCE.dump" ]; then

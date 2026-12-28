@@ -3,6 +3,7 @@ import {
   databaseProvider,
   findDataLoss,
   findRestoreMismatch,
+  isSameDatabase,
   selectExpired,
   toLibpqUrl,
 } from '../../scripts/backup/lib.mjs'
@@ -66,6 +67,22 @@ describe('conexão do banco', () => {
     expect(databaseProvider(`postgres://${LOGIN}@aws-0-ca.pooler.supabase.com:5432/db`)).toBe(
       'supabase.com'
     )
+  })
+})
+
+describe('isSameDatabase', () => {
+  const supabase = (project: string, port = 5432) =>
+    `postgresql://postgres.${project}:x@aws-0-ca.pooler.supabase.com:${port}/postgres`
+  const prisma = (host: string) => `postgres://${LOGIN}@${host}:5432/postgres?sslmode=require`
+
+  it('ignora diferença de porta e de pooler', () => {
+    expect(isSameDatabase(supabase('abc', 6543), supabase('abc'))).toBe(true)
+    expect(isSameDatabase(prisma('pooled.db.prisma.io'), prisma('db.prisma.io'))).toBe(true)
+  })
+
+  it('acusa o site gravando num banco e o DIRECT_URL em outro (28/12/2026)', () => {
+    expect(isSameDatabase(prisma('db.prisma.io'), supabase('abc'))).toBe(false)
+    expect(isSameDatabase(supabase('abc'), supabase('outro'))).toBe(false)
   })
 })
 

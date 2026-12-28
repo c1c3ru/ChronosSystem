@@ -2,9 +2,10 @@
 # Gera um backup verificado e criptografado do banco e do app.
 #
 # Entrada (em <pasta>): database-url e, se houver, extra-database-url (segundo
-#                       banco a preservar) e env-production.json
+#                       banco a preservar), site-database-url (banco em que o
+#                       site grava, se for outro) e env-production.json
 # Saída   (em <pasta>): chronos-backup.tar.gpg e manifest.json (só contagens)
-#                       e, com segundo banco, extra-manifest.json
+#                       e, com outros bancos, extra-manifest.json e site-manifest.json
 #
 # Variáveis: BACKUP_PASSPHRASE   senha do arquivo (mínimo de 20 caracteres)
 #            VERIFY_DATABASE_URL PostgreSQL descartável, para o teste de restauração
@@ -51,10 +52,11 @@ backup_database() {
 
 backup_database production "$WORK/database-url"
 node "$HERE/check.mjs" manifest "$WORK/database-url" "$WORK/production.restored.json" "$WORK/manifest.json"
-if [ -f "$WORK/extra-database-url" ]; then
-  backup_database extra "$WORK/extra-database-url"
-  node "$HERE/check.mjs" manifest "$WORK/extra-database-url" "$WORK/extra.restored.json" "$WORK/extra-manifest.json"
-fi
+for NAME in extra site; do
+  [ -f "$WORK/$NAME-database-url" ] || continue
+  backup_database "$NAME" "$WORK/$NAME-database-url"
+  node "$HERE/check.mjs" manifest "$WORK/$NAME-database-url" "$WORK/$NAME.restored.json" "$WORK/$NAME-manifest.json"
+done
 
 echo "Juntando o código e a configuração do app"
 git -C "$HERE/../.." archive --format=tar.gz --output="$PACKAGE/app.tar.gz" HEAD
