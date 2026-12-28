@@ -9,11 +9,11 @@
  */
 import { writeFileSync } from 'node:fs'
 import { Prisma, PrismaClient } from '@prisma/client'
+import { toLibpqUrl } from '../backup/lib.mjs'
 import { type MergePlan, planMerge, type Snapshot } from './plan'
 
 const [reportPath, ...flags] = process.argv.slice(2)
 const apply = flags.includes('--apply')
-const { SOURCE_DATABASE_URL, TARGET_DATABASE_URL } = process.env
 
 type Reader = Prisma.TransactionClient
 
@@ -91,17 +91,18 @@ function report(plan: MergePlan, target: Snapshot, done: boolean) {
 }
 
 async function main() {
+  const { SOURCE_DATABASE_URL, TARGET_DATABASE_URL } = process.env
   if (!reportPath || !SOURCE_DATABASE_URL || !TARGET_DATABASE_URL) {
     throw new Error('Informe o relatório, SOURCE_DATABASE_URL e TARGET_DATABASE_URL.')
   }
-  if (new URL(SOURCE_DATABASE_URL).host === new URL(TARGET_DATABASE_URL).host) {
-    // Mesmo servidor só é aceito com bancos diferentes (testes locais).
-    if (new URL(SOURCE_DATABASE_URL).pathname === new URL(TARGET_DATABASE_URL).pathname) {
-      throw new Error('Origem e destino são o mesmo banco.')
-    }
-  }
-  const sourceDb = new PrismaClient({ datasources: { db: { url: SOURCE_DATABASE_URL } } })
-  const targetDb = new PrismaClient({ datasources: { db: { url: TARGET_DATABASE_URL } } })
+  // Os mesmos segredos do backup, colados à mão: mesma limpeza.
+  const sourceUrl = toLibpqUrl(SOURCE_DATABASE_URL)
+  const targetUrl = toLibpqUrl(TARGET_DATABASE_URL)
+  const place = (url: string) => new URL(url).host + new URL(url).pathname
+  if (place(sourceUrl) === place(targetUrl)) throw new Error('Origem e destino são o mesmo banco.')
+
+  const sourceDb = new PrismaClient({ datasources: { db: { url: sourceUrl } } })
+  const targetDb = new PrismaClient({ datasources: { db: { url: targetUrl } } })
   const options = {
     isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead,
     maxWait: 30_000,
@@ -118,7 +119,7 @@ async function main() {
 
     if (apply) {
       // A calculadora de saldo do app usa o cliente global, ligado a DATABASE_URL.
-      process.env.DATABASE_URL = TARGET_DATABASE_URL
+      process.env.DATABASE_URL = targetUrl
       const { updateHourBalance } = await import('../../lib/hour-calculator')
       const { prisma } = await import('../../lib/prisma')
       for (const { userId, day } of plan.balances) {
