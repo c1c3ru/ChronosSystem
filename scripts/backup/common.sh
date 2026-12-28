@@ -15,14 +15,19 @@ SQL
 }
 
 # Políticas RLS vindas do Supabase citam estes papéis; fora dele, não existem.
+# O Prisma Postgres não deixa criar papéis: lá, restore_dump deixa as políticas de fora.
 ensure_supabase_roles() {
-  psql "$1" -X -q -v ON_ERROR_STOP=1 <<'SQL'
+  PGOPTIONS='-c client_min_messages=warning' psql "$1" -X -q -v ON_ERROR_STOP=1 <<'SQL'
 do $$
 declare r text;
 begin
   foreach r in array array['anon', 'authenticated', 'service_role'] loop
     if not exists (select from pg_roles where rolname = r) then
-      execute format('create role %I nologin', r);
+      begin
+        execute format('create role %I nologin', r);
+      exception when others then
+        raise notice 'papel % não criado', r;
+      end;
     end if;
   end loop;
 end $$;
@@ -33,12 +38,20 @@ SQL
 # banco de destino continua como estava. O SQL é gerado por inteiro antes de
 # tocar no destino; num pipe, um dump corrompido apagaria o banco e não traria nada.
 restore_dump() {
-  local sql
+  local sql toc roles
+  roles="$(psql "$1" -X -q -A -t -v ON_ERROR_STOP=1 \
+    -c "select count(*) from pg_roles where rolname in ('anon', 'authenticated', 'service_role')")" || return 1
   sql="$(mktemp)"
-  if ! pg_restore --file="$sql" --no-owner --no-privileges "$2"; then
-    rm -f "$sql"
+  toc="$(mktemp)"
+  # Sem os papéis do Supabase, a RLS sai junto com as políticas: ligada sem
+  # nenhuma política, ela esconderia as linhas de quem não é dono da tabela.
+  if ! pg_restore --list "$2" > "$toc" ||
+    { [ "$roles" != 3 ] && ! sed -E -i '/^[0-9]+; [0-9]+ [0-9]+ (POLICY|ROW SECURITY) /d' "$toc"; } ||
+    ! pg_restore --use-list="$toc" --file="$sql" --no-owner --no-privileges "$2"; then
+    rm -f "$sql" "$toc"
     return 1
   fi
+  rm -f "$toc"
   local status=0
   PGOPTIONS='-c client_min_messages=warning' psql "$1" -X -q -v ON_ERROR_STOP=1 \
     --single-transaction -c 'drop schema if exists public cascade' --file="$sql" > /dev/null || status=$?
