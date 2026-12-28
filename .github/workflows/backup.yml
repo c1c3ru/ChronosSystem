@@ -1,0 +1,242 @@
+name: 💾 Backup do Banco e do App
+
+# Todo dia copia o banco de produção, restaura a cópia num PostgreSQL
+# descartável para provar que ela funciona, junta o código e a configuração da
+# Vercel, criptografa e guarda num repositório PRIVADO, como release.
+# Setup e recuperação: docs/BACKUP_E_RECUPERACAO.md
+#
+# Este repositório é público, e os logs também: nunca imprima aqui conexão,
+# contagem de linhas ou qualquer dado do banco.
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '17 5 * * *' # 02:17 em Fortaleza (UTC-3)
+
+permissions:
+  contents: read
+  issues: write
+
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+
+env:
+  VERCEL_PROJECT_ID: prj_7sWLgwQ7RuddLQMIzuPAB4w1ivFx
+  VERCEL_TEAM_ID: team_ge7p7mFdCYM0IeLheUarDt1M
+  PRISMA_API: https://api.prisma.io/v1
+  BACKUP_REPO: ${{ vars.BACKUP_REPO || 'c1c3ru/chronos-backups' }}
+
+jobs:
+  backup:
+    name: Backup verificado
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      verify:
+        image: postgres:17
+        env:
+          POSTGRES_HOST_AUTH_METHOD: trust # vive só durante a execução
+        ports: ['5433:5432']
+        options: >-
+          --health-cmd pg_isready --health-interval 5s --health-timeout 5s --health-retries 10
+    steps:
+      - name: Conferir os segredos
+        env:
+          VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+          BACKUP_PASSPHRASE: ${{ secrets.BACKUP_PASSPHRASE }}
+          BACKUP_REPO_TOKEN: ${{ secrets.BACKUP_REPO_TOKEN }}
+        run: |
+          for NAME in VERCEL_TOKEN BACKUP_PASSPHRASE BACKUP_REPO_TOKEN; do
+            if [ -z "${!NAME}" ]; then
+              echo "::error::Falta o segredo $NAME. Veja docs/BACKUP_E_RECUPERACAO.md"
+              exit 1
+            fi
+          done
+
+      - name: Conferir se o destino é privado
+        env:
+          GH_TOKEN: ${{ secrets.BACKUP_REPO_TOKEN }}
+        run: |
+          if [ "$(gh api "repos/$BACKUP_REPO" --jq .private)" != "true" ]; then
+            echo "::error::O repositório de backup não é privado ou o token não o acessa."
+            exit 1
+          fi
+
+      - uses: actions/checkout@v4
+
+      - name: Instalar o cliente do PostgreSQL 17
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq postgresql-common
+          sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
+          sudo apt-get install -y -qq postgresql-client-17
+          echo "/usr/lib/postgresql/17/bin" >> "$GITHUB_PATH"
+
+      - name: Descobrir o banco de produção na Vercel
+        env:
+          VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+        run: |
+          mkdir -m 700 "$RUNNER_TEMP/backup"
+          node scripts/backup/fetch-vercel-env.mjs "$RUNNER_TEMP/backup"
+
+      # Opcional: um segundo banco a preservar. Criado para o Supabase, que ficou
+      # com o histórico até 22/12/2026 quando a produção mudou para o Prisma.
+      - name: Preparar o segundo banco
+        env:
+          EXTRA_DATABASE_URL: ${{ secrets.BACKUP_EXTRA_DATABASE_URL }}
+        run: |
+          [ -n "$EXTRA_DATABASE_URL" ] || exit 0
+          node --input-type=module -e '
+            import { writeFileSync } from "node:fs"
+            import { toLibpqUrl } from "./scripts/backup/lib.mjs"
+            const url = toLibpqUrl(process.env.EXTRA_DATABASE_URL)
+            const { hostname, username, password } = new URL(url)
+            for (const v of [url, hostname, username, password, decodeURIComponent(password)])
+              console.log(`::add-mask::${v}`)
+            writeFileSync(process.argv[1], url, { mode: 0o600 })
+          ' "$RUNNER_TEMP/backup/extra-database-url"
+
+      - name: Gerar e testar o backup
+        env:
+          BACKUP_PASSPHRASE: ${{ secrets.BACKUP_PASSPHRASE }}
+          VERIFY_DATABASE_URL: postgresql://postgres@localhost:5433/postgres
+        run: scripts/backup/create.sh "$RUNNER_TEMP/backup"
+
+      - name: Guardar no repositório privado
+        id: publish
+        env:
+          GH_TOKEN: ${{ secrets.BACKUP_REPO_TOKEN }}
+        run: |
+          cd "$RUNNER_TEMP/backup"
+          # Ordena pela tag: a data das releases do mesmo commit é igual.
+          PREVIOUS=$(gh release list --repo "$BACKUP_REPO" --limit 200 --json tagName \
+            --jq '[.[].tagName | select(startswith("backup-"))] | sort | last // empty')
+          if [ -n "$PREVIOUS" ]; then
+            gh release download "$PREVIOUS" --repo "$BACKUP_REPO" --pattern manifest.json --dir previous
+          fi
+
+          # A cópia é guardada mesmo com alerta; o alerta só reprova a execução
+          # depois, e nesse caso nenhuma cópia antiga é apagada.
+          ALERTS=""
+          if [ -n "$PREVIOUS" ]; then
+            ALERTS=$(node "$GITHUB_WORKSPACE/scripts/backup/check.mjs" loss previous/manifest.json manifest.json) || true
+          fi
+          {
+            echo "${ALERTS:-Nenhuma queda de dados em relação à cópia anterior.}"
+            echo
+            echo '```json'
+            cat manifest.json
+            echo
+            echo '```'
+          } > notes.md
+
+          TAG="backup-$(date -u +%Y%m%d-%H%M%S)"
+          gh release create "$TAG" chronos-backup.tar.gpg ./*manifest.json \
+            --repo "$BACKUP_REPO" --title "$TAG" --notes-file notes.md
+
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          if [ -n "$ALERTS" ]; then
+            echo "data_loss=true" >> "$GITHUB_OUTPUT"
+            echo "::error::Possível perda de dados. Detalhes na release $TAG do repositório de backup."
+            exit 1
+          fi
+
+      - name: Apagar cópias vencidas (30 diárias + 12 mensais)
+        env:
+          GH_TOKEN: ${{ secrets.BACKUP_REPO_TOKEN }}
+        run: |
+          gh release list --repo "$BACKUP_REPO" --limit 200 --json tagName --jq '.[].tagName' \
+            | node scripts/backup/check.mjs expired \
+            | while read -r TAG; do
+                [ -n "$TAG" ] || continue
+                gh release delete "$TAG" --repo "$BACKUP_REPO" --cleanup-tag --yes < /dev/null
+              done
+
+      # Espelho: o banco do Prisma recebe o backup que acabou de ser verificado.
+      # Só roda com a variável BACKUP_MIRROR_ENABLED=true, a ser ligada depois que
+      # os dados do Prisma estiverem no Supabase. Se o backup acusou perda de
+      # dados, a execução já parou acima e o espelho fica como estava.
+      - name: Criar credencial temporária do espelho
+        id: mirror
+        if: vars.BACKUP_MIRROR_ENABLED == 'true'
+        env:
+          TOKEN: ${{ secrets.PRISMA_SERVICE_TOKEN }}
+          DATABASE_ID: ${{ secrets.PRISMA_DATABASE_ID }}
+        run: |
+          RESPONSE=$(curl -sf --max-time 30 -X POST "$PRISMA_API/databases/$DATABASE_ID/connections" \
+            -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+            -d '{"name":"backup-mirror-temporaria"}')
+          ID=$(jq -r '.id // .data.id // empty' <<< "$RESPONSE")
+          URL=$(jq -r '.endpoints.direct.connectionString // .data.endpoints.direct.connectionString // empty' <<< "$RESPONSE")
+          echo "id=$ID" >> "$GITHUB_OUTPUT"
+          if [ -z "$ID" ] || [ -z "$URL" ]; then
+            echo "::error::O Prisma não devolveu a conexão do espelho."
+            exit 1
+          fi
+          echo "::add-mask::$URL"
+          URL=$(node --input-type=module -e '
+            import { toLibpqUrl } from "./scripts/backup/lib.mjs"
+            console.log(toLibpqUrl(process.argv[1]))' "$URL")
+          echo "::add-mask::$URL"
+          echo "url=$URL" >> "$GITHUB_OUTPUT"
+
+      - name: Atualizar o espelho
+        if: vars.BACKUP_MIRROR_ENABLED == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.BACKUP_REPO_TOKEN }}
+          BACKUP_PASSPHRASE: ${{ secrets.BACKUP_PASSPHRASE }}
+          MIRROR_DATABASE_URL: ${{ steps.mirror.outputs.url }}
+          TAG: ${{ steps.publish.outputs.tag }}
+        run: |
+          WORK="$RUNNER_TEMP/backup"
+          scripts/backup/mirror.sh preserve "$WORK"
+          if [ -f "$WORK/mirror-before.dump.gpg" ]; then
+            # Nome fora do padrão backup-*: a limpeza nunca apaga esta release.
+            gh release create "espelho-antes-$TAG" "$WORK/mirror-before.dump.gpg" \
+              --repo "$BACKUP_REPO" --title "Dados próprios do espelho antes da troca" \
+              --notes "Banco do Prisma como estava antes de ser substituído pela cópia da produção." --latest=false
+          fi
+          scripts/backup/mirror.sh apply "$WORK"
+
+      - name: Apagar a credencial temporária do espelho
+        if: always() && steps.mirror.outputs.id != ''
+        env:
+          TOKEN: ${{ secrets.PRISMA_SERVICE_TOKEN }}
+          ID: ${{ steps.mirror.outputs.id }}
+        run: |
+          curl -sf --max-time 30 --retry 3 -X DELETE "$PRISMA_API/connections/$ID" \
+            -H "Authorization: Bearer $TOKEN" > /dev/null
+
+      - name: Avisar numa Issue
+        if: failure()
+        uses: actions/github-script@v7
+        env:
+          DATA_LOSS: ${{ steps.publish.outputs.data_loss }}
+        with:
+          script: |
+            const loss = process.env.DATA_LOSS === 'true'
+            const title = loss
+              ? '🔴 Backup: possível perda de dados no banco'
+              : '🔴 Backup do banco falhou'
+            const run = `${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`
+            const body = [
+              loss
+                ? 'O backup foi guardado, mas o banco tem bem menos dados que na cópia anterior ou mudou de provedor. Os números estão na release mais recente do repositório privado de backup.'
+                : 'A cópia ou a atualização do espelho não foi concluída hoje. As cópias anteriores continuam guardadas.',
+              '',
+              `Logs: ${run}`,
+              '',
+              'O que fazer: docs/BACKUP_E_RECUPERACAO.md',
+            ].join('\n')
+            const { data: open } = await github.rest.issues.listForRepo({
+              ...context.repo, state: 'open', per_page: 100,
+            })
+            const existing = open.find((issue) => issue.title === title)
+            if (existing) {
+              await github.rest.issues.createComment({
+                ...context.repo, issue_number: existing.number, body,
+              })
+            } else {
+              await github.rest.issues.create({ ...context.repo, title, body })
+            }
