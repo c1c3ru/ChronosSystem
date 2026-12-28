@@ -25,6 +25,39 @@ describe('conexão do banco', () => {
     )
   })
 
+  it('aceita a conexão colada com espaços, aspas, colchetes e senha com símbolos', () => {
+    const user = LOGIN.split(':')[0]
+    const secret = 'a#b/c?d@e%'
+    const clean = `postgresql://${user}:${encodeURIComponent(secret)}@h:5432/db`
+    expect(toLibpqUrl(` "postgresql://${user}:[${secret}]@h:5432/db"\n`)).toBe(clean)
+    // A que já está correta não pode ser codificada de novo.
+    expect(toLibpqUrl(clean)).toBe(clean)
+  })
+
+  it('no Supabase, corrige a porta do pooler e recusa a conexão direta (IPv6)', () => {
+    expect(toLibpqUrl(`postgresql://${LOGIN}@x.pooler.supabase.com:6543/postgres`)).toContain(
+      ':5432/'
+    )
+    expect(() => toLibpqUrl(`postgresql://${LOGIN}@db.abc.supabase.co:5432/postgres`)).toThrow(
+      /Session pooler/
+    )
+  })
+
+  it('explica o erro sem mostrar a senha', () => {
+    const user = LOGIN.split(':')[0]
+    expect(() => toLibpqUrl(`postgresql://${user}:[YOUR-PASSWORD]@h:5432/db`)).toThrow(
+      /YOUR-PASSWORD/
+    )
+    let error: unknown
+    try {
+      toLibpqUrl(`postgresql://${LOGIN}@h:porta/db`)
+    } catch (caught) {
+      error = caught
+    }
+    expect(String(error)).toMatch(/inválido/)
+    expect(JSON.stringify(error, Object.getOwnPropertyNames(error))).not.toContain('ticia')
+  })
+
   it('recusa a URL do Accelerate, que não aceita pg_dump', () => {
     expect(() => toLibpqUrl('prisma+postgres://accelerate.prisma-data.net/?api_key=x')).toThrow()
   })

@@ -27,12 +27,41 @@ export const PROTECTED_TABLES = [
 
 const MAX_DROP_RATIO = 0.1
 
+/**
+ * Prepara a conexão para o pg_dump/psql. Tolera o que costuma acontecer ao colar
+ * a conexão à mão: espaços, aspas, colchetes do modelo do Supabase em volta da
+ * senha e senha com caractere especial sem codificar (#, /, ?, @).
+ * As mensagens de erro nunca incluem o valor: os logs são públicos.
+ */
 export function toLibpqUrl(raw) {
-  const value = raw.trim()
-  if (!/^postgres(ql)?:\/\//.test(value)) {
-    throw new Error('A conexão do banco precisa começar com postgres:// ou postgresql://')
+  const value = raw.replace(/\s+/g, '').replace(/^["'`]+|["'`]+$/g, '')
+  const parts = value.match(/^(postgres(?:ql)?):\/\/([^:@/]+):(.*)@([^@]+)$/)
+  if (!parts) {
+    throw new Error(
+      'Conexão do banco fora do formato postgresql://usuario:senha@servidor:porta/banco'
+    )
   }
-  const url = new URL(value)
+  const [, scheme, user, rawPassword, rest] = parts
+  const password = rawPassword.replace(/^\[(.*)\]$/, '$1')
+  if (/^YOUR-PASSWORD$/i.test(password)) {
+    throw new Error('A conexão ainda tem o texto YOUR-PASSWORD no lugar da senha do banco.')
+  }
+  const alreadyEncoded = /^(?:[A-Za-z0-9\-._~!$&'()*+,;=]|%[0-9A-Fa-f]{2})*$/.test(password)
+  const encoded = alreadyEncoded ? password : encodeURIComponent(password)
+
+  let url
+  try {
+    url = new URL(`${scheme}://${user}:${encoded}@${rest}`)
+  } catch {
+    throw new Error('O servidor ou a porta da conexão do banco é inválido.')
+  }
+  if (/^db\.[^.]+\.supabase\.co$/.test(url.hostname)) {
+    throw new Error(
+      'Esta é a "Direct connection" do Supabase, que só funciona por IPv6. Use a "Session pooler".'
+    )
+  }
+  // Mesmo servidor, outra porta: 6543 é o modo "transaction", que o pg_dump não suporta.
+  if (url.hostname.endsWith('.pooler.supabase.com') && url.port === '6543') url.port = '5432'
   for (const name of [...url.searchParams.keys()]) {
     if (!LIBPQ_PARAMS.has(name)) url.searchParams.delete(name)
   }
@@ -41,7 +70,7 @@ export function toLibpqUrl(raw) {
 
 /** Provedor do banco (ex.: "supabase.com"), sem expor o endereço completo. */
 export function databaseProvider(raw) {
-  return new URL(raw.trim()).hostname.split('.').slice(-2).join('.')
+  return new URL(toLibpqUrl(raw)).hostname.split('.').slice(-2).join('.')
 }
 
 /**
